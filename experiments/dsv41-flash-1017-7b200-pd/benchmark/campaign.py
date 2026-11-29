@@ -322,6 +322,7 @@ def main():
     parser.add_argument("--try-replicated-decode", action="store_true")
     parser.add_argument("--selected-shape", choices=("2p4d", "3p4d", "3p2x2d", "2p2d"))
     parser.add_argument("--selected-evidence", type=Path, help="resume after layout selection from a passing measured point")
+    parser.add_argument("--selected-running", action="store_true", help="adopt the selected layout from an already-started service")
     args = parser.parse_args()
     if bool(args.selected_shape) != bool(args.selected_evidence):
         parser.error("--selected-shape and --selected-evidence are required together")
@@ -333,7 +334,8 @@ def main():
         rows = benchmark_rows(evidence)
         if len(rows) != 1 or not passing(rows[0]) or rows[0]["experiment"] != "P03":
             raise RuntimeError(f"could not load a passing selected P03 measurement from {evidence}")
-        if not switch(None, shape, resume=True):
+        ready = smoke(shape) if args.selected_running else switch(None, shape, resume=True)
+        if not ready:
             raise RuntimeError(f"restarting selected layout {shape} failed")
         return finish_campaign(shape, rows[0])
     if not args.first_log or not args.first_pid:
@@ -407,7 +409,8 @@ def main():
 
 
 def finish_campaign(shape, baseline):
-    baseline = max((baseline, timed(shape, 80, 900)), key=score)
+    if int(baseline["concurrency"]) != 80:
+        baseline = max((baseline, timed(shape, 80, 900)), key=score)
     concurrency = int(baseline["concurrency"])
 
     # The previously verified four-card C68 reached higher TPM than six-card C64.

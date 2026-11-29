@@ -2,6 +2,7 @@
 """Wait for both workers and check real streaming/transfer at the new ports."""
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 import importlib.util
 from io import StringIO
@@ -66,29 +67,55 @@ def main():
     original = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(original)
     original.ROUTER = ROUTER
-    original.ROLE_URLS = workers
+    original.ROLE_URLS = WORKERS
+    read_metrics = original.metrics
+
+    def raw_metrics():
+        requested_roles = original.ROLE_URLS
+        original.ROLE_URLS = workers
+        try:
+            return read_metrics()
+        finally:
+            original.ROLE_URLS = requested_roles
+
+    decode = [role for role in workers if role.startswith("decode")]
+
+    def combined_metrics():
+        samples = raw_metrics()
+        return {"prefill": samples["prefill"], "decode": {
+            metric: sum(samples[role][metric] for role in decode) for metric in original.METRICS
+        }}
+
+    original.metrics = combined_metrics
     sys.argv = [sys.argv[0], "--long-lines", str(args.long_lines), "--repeat-long"]
-    before = original.metrics()
+    before = raw_metrics()
     captured = StringIO()
     with redirect_stdout(captured):
         original.main()
     smoke = json.loads(captured.getvalue())
-    decode = {role for role in workers if role.startswith("decode")}
-    # Backend readiness can precede the gateway's activation of a worker.
-    # Continue issuing bounded short probes until each replica is observed.
     probes = []
-    for attempt in range(12):
-        after = original.metrics()
-        generated = {role: after[role]["sglang:generation_tokens_total"]
-                     - before[role]["sglang:generation_tokens_total"] for role in decode}
-        if all(tokens > 0 for tokens in generated.values()):
-            smoke.update(decode_replica_generated_tokens=generated, registration_probes=probes)
+    for attempt in range(4):
+        after = raw_metrics()
+        deltas = {role: {name: after[role][name] - before[role][name] for name in original.METRICS}
+                  for role in workers}
+        generated = {role: deltas[role]["sglang:generation_tokens_total"] for role in decode}
+        verified = {role: deltas[role]["sglang:spec_verify_calls_total"] for role in decode}
+        if all(generated[role] > 0 and verified[role] > 0 for role in decode):
+            smoke.update(metrics_delta=deltas, decode_replica_generated_tokens=generated,
+                         decode_replica_verified_steps=verified, registration_probes=probes)
             print(json.dumps(smoke, indent=2))
             return
-        time.sleep(3)
-        response = original.stream(f"registration-{attempt}", f"{attempt * 7951} plus seven equals what?", 8)
-        probes.append({"usage": response["usage"], "ttft_seconds": response["ttft_seconds"]})
-    raise RuntimeError(f"gateway did not route probes to every Decode replica: {generated}")
+        if attempt == 3:
+            break
+        # Parallel distinct prefixes let the cache-aware gateway exercise both endpoints.
+        with ThreadPoolExecutor(6) as pool:
+            jobs = [pool.submit(original.stream, f"registration-{probe}",
+                                f"{probe * 7951} plus seven equals what?", 8)
+                    for probe in range(6 * attempt, 6 * attempt + 6)]
+            for job in jobs:
+                response = job.result()
+                probes.append({"usage": response["usage"], "ttft_seconds": response["ttft_seconds"]})
+    raise RuntimeError(f"gateway did not observe Decode generation and DSpark at every endpoint: {generated}, {verified}")
 
 
 if __name__ == "__main__":
