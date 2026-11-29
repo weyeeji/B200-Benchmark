@@ -115,7 +115,7 @@ engine_command() {
         # The DP workers derive six ZMQ sockets from this explicit rendezvous.
         # The API ports are adjacent, so the default derived ranges overlap.
         if [[ "$role" == prefill ]]; then
-            extra+=(--dist-init-addr 127.0.0.1:32710)
+            extra+=(--dist-init-addr 127.0.0.1:32710 --load-balance-method total_requests)
         else
             extra+=(--dist-init-addr 127.0.0.1:32730)
         fi
@@ -187,8 +187,12 @@ engine_command() {
 }
 
 decode_urls=(--decode "http://127.0.0.1:$decode_port")
+router_options=()
 if [[ "$scenario" == 2p4d ]]; then
     decode_urls+=(--decode "http://127.0.0.1:$secondary_port" --decode-policy round_robin)
+fi
+if [[ "$scenario" == 3p4d || "$scenario" == 4p2d ]]; then
+    router_options+=(--dp-aware)
 fi
 router=(
     docker run "${common[@]}" --name "$prefix-router"
@@ -197,7 +201,7 @@ router=(
     --host 127.0.0.1 --port "$router_port"
     --prometheus-host 127.0.0.1 --prometheus-port "$router_metrics_port"
     --pd-disaggregation --prefill "http://127.0.0.1:$prefill_port" "$bootstrap_port"
-    "${decode_urls[@]}" --policy cache_aware
+    "${decode_urls[@]}" --policy cache_aware "${router_options[@]}"
     --worker-startup-timeout-secs 3600 --connect-timeout-secs 900
     --request-timeout-secs 14400 --disable-retries --request-id-headers x-request-id
 )

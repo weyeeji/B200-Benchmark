@@ -30,6 +30,7 @@ def healthy(url):
 def wait_ready(shape, workers, timeout):
     prefix = f"dsv41-agentx-{shape}"
     containers = [f"{prefix}-{role}" for role in (*workers, "router")]
+    expected = {"3p4d": (3, 4), "4p2d": (4, 2)}.get(shape, (1, len(workers) - 1))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         states = subprocess.check_output(
@@ -43,7 +44,7 @@ def wait_ready(shape, workers, timeout):
                     stats = json.load(response)["stats"]
                 with urlopen(ROUTER + "/v1/models", timeout=3) as response:
                     found = b"deepseek-ai/DeepSeek-V4.1-Flash-1017" in response.read()
-                if found and stats["prefill_count"] == 1 and stats["decode_count"] == len(workers) - 1:
+                if found and (stats["prefill_count"], stats["decode_count"]) == expected:
                     return
             except OSError:
                 pass

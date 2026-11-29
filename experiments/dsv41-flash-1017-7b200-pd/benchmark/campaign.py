@@ -268,6 +268,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--first-log", type=Path, required=True)
     parser.add_argument("--first-pid", type=int, required=True)
+    parser.add_argument("--resume-candidate", action="store_true")
     args = parser.parse_args()
     first = wait_first(args.first_log, args.first_pid)
     first_rows = summarize(first, "2p4d")
@@ -280,7 +281,7 @@ def main():
         initial_shape = "2p2d"
         base = timed(initial_shape, 64, 900)
 
-    candidate_started = switch(initial_shape, "3p4d")
+    candidate_started = switch(initial_shape, "3p4d", resume=args.resume_candidate)
     candidate = timed("3p4d", 64, 900) if candidate_started else None
     if candidate_started and score(candidate) > score(base):
         shape, baseline = "3p4d", candidate
