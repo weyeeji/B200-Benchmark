@@ -277,6 +277,7 @@ def summarize_telemetry(samples, start, stop, deployment):
     roles = defaultdict(Counter)
     gpu = defaultdict(lambda: defaultdict(list))
     per_series = defaultdict(lambda: defaultdict(list))
+    block = defaultdict(lambda: defaultdict(list))
     bounds = defaultdict(list)
     arms = deployment.get("arms", {})
     gpu_roles = {str(gpu_id): role for role, arm in arms.items()
@@ -291,7 +292,12 @@ def summarize_telemetry(samples, start, stop, deployment):
             roles[role]["errors"] += 1
             continue
         bounds[role].append(when)
-        if role == "nvidia-smi":
+        if role == "block-io":
+            roles[role]["samples_with_device_errors"] += bool(sample.get("device_errors"))
+            for device, values in sample.get("block_devices", {}).items():
+                for key, value in values.items():
+                    block[device][key].append(value)
+        elif role == "nvidia-smi":
             for line in sample.get("csv", ()):
                 row = [part.strip() for part in line.split(",")]
                 if len(row) != 8:
@@ -343,6 +349,8 @@ def summarize_telemetry(samples, start, stop, deployment):
         "scope": "formal send phase" if start is not None and stop is not None else
                  "since known formal start, incomplete" if start is not None else "collector interval, formal timing unavailable",
         "roles": result, "gpu_by_index": gpu_stats,
+        "block_io_deltas": {device: {key: counter_summary([values])["delta"] for key, values in stats.items()}
+                            for device, stats in block.items()},
         "counter_method": "First-to-last sample delta within scope. One representative TP/PP/EP/PID series per remaining label set, preserving DP rank, counter categories and endpoints. A decreasing series is omitted.",
         "gpu_busy_method": "nvidia-smi nonzero utilization sample fraction, alongside GPU-util percent distribution. Sampled gauges do not measure contiguous idle intervals.",
     }

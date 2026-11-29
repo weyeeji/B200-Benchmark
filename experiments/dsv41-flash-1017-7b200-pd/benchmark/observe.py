@@ -59,7 +59,25 @@ def gpu_sample():
     return {"role": "nvidia-smi", "start_ns": started, "end_ns": time.time_ns(), **value}
 
 
-def observe(destination, endpoints, interval, dcgm_interval, stop):
+def read_block_stats(device):
+    fields = Path("/sys/class/block", device, "stat").read_text().split()
+    return {"reads_completed": int(fields[0]), "read_bytes": int(fields[2]) * 512,
+            "writes_completed": int(fields[4]), "written_bytes": int(fields[6]) * 512}
+
+
+def block_sample(devices):
+    started = time.time_ns()
+    values, errors = {}, {}
+    for device in devices:
+        try:
+            values[device] = read_block_stats(device)
+        except (OSError, IndexError, ValueError) as error:
+            errors[device] = str(error)
+    return {"role": "block-io", "start_ns": started, "end_ns": time.time_ns(),
+            "block_devices": values, "device_errors": errors}
+
+
+def observe(destination, endpoints, interval, dcgm_interval, block_devices, stop):
     with gzip.open(destination / "samples.jsonl.gz", "wt") as output, ThreadPoolExecutor(len(endpoints) + 1) as pool:
         dcgm_next = 0
         while not stop.is_set():
@@ -72,6 +90,8 @@ def observe(destination, endpoints, interval, dcgm_interval, stop):
                         dcgm_next = tick + dcgm_interval
             for future in futures:
                 output.write(json.dumps(future.result(), separators=(",", ":")) + "\n")
+            if block_devices:
+                output.write(json.dumps(block_sample(block_devices), separators=(",", ":")) + "\n")
             output.flush()
             stop.wait(max(0, interval - (time.monotonic() - tick)))
 
@@ -95,10 +115,13 @@ def main():
     parser.add_argument("--dcgm-interval", type=float, default=5)
     parser.add_argument("--decode-secondary", action="store_true")
     parser.add_argument("--worker-log-prefix", help="follow Prefill and Decode request-stage logs for a long run")
+    parser.add_argument("--block-device", action="append", default=[], help="sample a /sys/class/block device")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.interval <= 0 or args.dcgm_interval <= 0 or len(args.command) < 2 or args.command[0] != "--":
         parser.error("provide positive sample intervals and a command after --")
+    if any(Path(device).name != device or device in {".", ".."} for device in args.block_device):
+        parser.error("--block-device expects a block device name")
     args.evidence.mkdir(parents=True, exist_ok=True)
     if (args.evidence / "samples.jsonl.gz").exists():
         parser.error("evidence directory already contains samples")
@@ -106,7 +129,8 @@ def main():
     endpoints = dict(ENDPOINTS)
     if args.decode_secondary:
         endpoints["decode-secondary"] = "http://127.0.0.1:32305/metrics"
-    collector = threading.Thread(target=observe, args=(args.evidence, endpoints, args.interval, args.dcgm_interval, stop))
+    collector = threading.Thread(target=observe, args=(args.evidence, endpoints, args.interval, args.dcgm_interval,
+                                                       args.block_device, stop))
     started = time.time_ns()
     followers, worker_logs = {}, {}
     with ThreadPoolExecutor(3) as pool:
@@ -144,7 +168,8 @@ def main():
                 worker_logs[role] = {"rows": result.result(), "follower_exited_early": exited_early}
     status = {"start_ns": started, "end_ns": time.time_ns(), "exit_code": child.returncode,
               "command": args.command[1:], "sample_interval_seconds": args.interval,
-              "dcgm_interval_seconds": args.dcgm_interval, "endpoints": endpoints, "worker_logs": worker_logs}
+              "dcgm_interval_seconds": args.dcgm_interval, "endpoints": endpoints, "worker_logs": worker_logs,
+              "block_devices": args.block_device}
     status_path = args.evidence / "observer-status.json"
     status_path.write_text(json.dumps(status, indent=2) + "\n")
     print(status_path, flush=True)

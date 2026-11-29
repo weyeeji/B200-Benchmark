@@ -86,4 +86,6 @@ DSV41_P_CACHE_CONTROL_TAG=l3-file-write-through benchmark/run-timed.sh "$shape" 
 
 固定前缀实验检查实际 storage 命中和有效 token。`dm-1` 为 XFS 数据卷，`nvme1n1`–`nvme4n1` 为底层盘，统计不能叠加。空目录首次使用时可对本实验新建的文件发出页缓存释放建议。文件层命中和块设备是否读盘分别记录。
 
+带 `l2-write-through` 和 `l3-file-write-through` 标签的定时档，每秒读取同一组块设备计数。`analysis.json` 在正式发流的时间窗内汇总各设备读写量，反映数据卷上的全部同期访问。
+
 选择 L3 进入 3,600 秒窗口前，正式 `timeout` 档需要观察到 Prefill 的有效 storage token 增量，同时通过 SLA 并达到已测 L2 的输出 TPM。

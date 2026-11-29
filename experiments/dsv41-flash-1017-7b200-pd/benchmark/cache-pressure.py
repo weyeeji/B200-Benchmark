@@ -16,6 +16,8 @@ from uuid import uuid4
 from prometheus_client.parser import text_string_to_metric_families
 from tokenizers import Tokenizer
 
+from observe import read_block_stats
+
 
 MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 GIB = 1024 ** 3
@@ -125,10 +127,7 @@ def storage_state(directory, devices):
         state["file_store"] = {"path": str(directory), "files": files, "file_bytes": length,
                                "allocated_bytes": allocated, "free_bytes": fs.f_bavail * fs.f_frsize,
                                "filesystem_device": f"{os.major(dev)}:{os.minor(dev)}"}
-    for device in devices:
-        stat = Path("/sys/class/block", device, "stat").read_text().split()
-        state["block_devices"][device] = {"reads_completed": int(stat[0]), "read_bytes": int(stat[2]) * 512,
-                                             "writes_completed": int(stat[4]), "written_bytes": int(stat[6]) * 512}
+    state["block_devices"] = {device: read_block_stats(device) for device in devices}
     return state
 
 
