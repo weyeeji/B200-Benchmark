@@ -145,26 +145,34 @@ def timed(shape, concurrency, seconds, *, trace=False, cache="l2"):
         process.wait()
     rows = summarize(evidence, shape)
     if trace and evidence is not None:
-        run([PYTHON, HERE / "trace.py", "summarize", evidence], evidence / "trace-summary.log")
-        path = evidence / "gpu-trace.json"
-        capture = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        overlap = any(rank.get("has_gpu_activity_at_or_after_formal_start")
-                      for group in capture.get("captures", []) for rank in group["ranks"])
-        record("预热 GPU trace", f"{capture.get('status', 'unavailable')}，正式窗口重叠 {overlap}。证据 {evidence.name}。")
-        if rows:
-            rows[0]["trace_overlapped_formal"] = overlap
+        analyze_trace(evidence, rows)
     if rows and cache == "l3-file-write-through":
-        path = evidence / "analysis.json"
-        analysis = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
-        points = analysis.get("points") or [{}]
-        observer = points[0].get("observer", {})
-        counters = (observer.get("roles", {}).get("prefill", {}).get("counter_deltas", {})
-                    if observer.get("scope") == "formal send phase" else {})
-        delta = (counters.get("sglang:prefill_effective_tokens_total/storage_hit") or {}).get("delta")
-        rows[0]["effective_storage_tokens"] = delta
-        detail = f"{delta:,.0f} 个" if delta is not None else "指标缺失"
-        record("正式窗口 L3 实效命中", f"{detail}。证据 {evidence.name}。")
+        measure_storage_hits(evidence, rows[0])
     return rows[0] if rows else None
+
+
+def measure_storage_hits(evidence, row):
+    path = evidence / "analysis.json"
+    analysis = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    points = analysis.get("points") or [{}]
+    observer = points[0].get("observer", {})
+    counters = (observer.get("roles", {}).get("prefill", {}).get("counter_deltas", {})
+                if observer.get("scope") == "formal send phase" else {})
+    delta = (counters.get("sglang:prefill_effective_tokens_total/storage_hit") or {}).get("delta")
+    row["effective_storage_tokens"] = delta
+    detail = f"{delta:,.0f} 个" if delta is not None else "指标缺失"
+    record("正式窗口 L3 实效命中", f"{detail}。证据 {evidence.name}。")
+
+
+def analyze_trace(evidence, rows):
+    run([PYTHON, HERE / "trace.py", "summarize", evidence], evidence / "trace-summary.log")
+    path = evidence / "gpu-trace.json"
+    capture = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+    overlap = any(rank.get("has_gpu_activity_at_or_after_formal_start")
+                  for group in capture.get("captures", []) for rank in group["ranks"])
+    record("预热 GPU trace", f"{capture.get('status', 'unavailable')}，正式窗口重叠 {overlap}。证据 {evidence.name}。")
+    if rows:
+        rows[0]["trace_overlapped_formal"] = overlap
 
 
 def passing(row):
@@ -211,26 +219,34 @@ def restore(shape, mapping):
         raise RuntimeError(f"restoring {shape} after the L3 trial failed")
 
 
-def cache_change(shape, action, *, policy="timeout", backend=None):
+def cache_change(shape, action, *, policy="timeout", backend=None, store_subdir=None):
     stamp = datetime.now(BEIJING).strftime("%Y%m%dT%H%M%S.%f")
     log = RUNS / f"{shape}-hicache-{action}-{stamp}.log"
     command = [PYTHON, HERE / "l3_control.py", shape, action, "--prefetch-policy", policy]
     if backend is not None:
         command.extend(("--expect-backend", backend))
+    if store_subdir is not None:
+        command.extend(("--store-subdir", store_subdir))
     code = run(command, log)
     if code:
         record("HiCache 管理接口返回错误", f"{action} · {log.name}。")
     return code == 0
 
 
-def cache_lab(shape, mode):
+def cache_lab(shape, mode, tokens=16384, suffix=0, store_subdir=None):
     driver = HERE / "cache-lab.sh"
     if not driver.is_file():
         record("固定前缀缓存核验", f"{mode} 缺少运行入口 {driver.name}。")
         return False
-    output = RUNS / f"{shape}-{mode}-prefix-lab.log"
-    code = run([driver, shape, mode], output)
-    record("固定前缀缓存核验", f"{mode} {'通过' if code == 0 else '失败'}。证据 {output.name}。")
+    trial = "" if (tokens, suffix) == (16384, 0) else f"-{tokens}-{suffix}"
+    if store_subdir is not None:
+        trial += "-cold-disk"
+    output = RUNS / f"{shape}-{mode}{trial}-prefix-lab.log"
+    command = [driver, shape, mode, str(tokens), str(suffix)]
+    if store_subdir is not None:
+        command.append(store_subdir)
+    code = run(command, output)
+    record("固定前缀缓存核验", f"{mode}，内容 {tokens}，探测后缀 {suffix}，{'通过' if code == 0 else '失败'}。证据 {output.name}。")
     return code == 0
 
 
@@ -323,9 +339,16 @@ def main():
     parser.add_argument("--selected-shape", choices=("2p4d", "3p4d", "3p2x2d", "2p2d"))
     parser.add_argument("--selected-evidence", type=Path, help="resume after layout selection from a passing measured point")
     parser.add_argument("--selected-running", action="store_true", help="adopt the selected layout from an already-started service")
+    parser.add_argument("--resume-cache-followup", action="store_true", help="continue from a measured L2-WT baseline")
+    parser.add_argument("--adopt-file-log", type=Path, help="wait on an in-flight File L3 comparison and verify cold disk")
+    parser.add_argument("--adopt-file-pid", type=int)
     args = parser.parse_args()
     if bool(args.selected_shape) != bool(args.selected_evidence):
         parser.error("--selected-shape and --selected-evidence are required together")
+    if args.resume_cache_followup and not args.selected_shape:
+        parser.error("cache follow-up requires the selected L2-WT measurement")
+    if bool(args.adopt_file_log) != bool(args.adopt_file_pid) or (args.adopt_file_log and not args.selected_shape):
+        parser.error("adopting a File L3 comparison requires its log, PID, and selected L2-WT measurement")
     if args.selected_shape:
         shape = args.selected_shape
         evidence = args.selected_evidence.resolve()
@@ -334,9 +357,18 @@ def main():
         rows = benchmark_rows(evidence)
         if len(rows) != 1 or not passing(rows[0]) or rows[0]["experiment"] != "P03":
             raise RuntimeError(f"could not load a passing selected P03 measurement from {evidence}")
+        if args.adopt_file_log:
+            completed = wait_first(args.adopt_file_log, args.adopt_file_pid)
+            file_rows = summarize(completed, shape)
+            result = file_rows[0] if file_rows else None
+            if result:
+                measure_storage_hits(completed, result)
+            return finish_file_comparison(shape, rows[0], result, attached=True, file_verified=True)
         ready = smoke(shape) if args.selected_running else switch(None, shape, resume=True)
         if not ready:
             raise RuntimeError(f"restarting selected layout {shape} failed")
+        if args.resume_cache_followup:
+            return finish_cache_followup(shape, rows[0])
         return finish_campaign(shape, rows[0])
     if not args.first_log or not args.first_pid:
         parser.error("--first-log and --first-pid are required for a new layout comparison")
@@ -425,16 +457,89 @@ def finish_campaign(shape, baseline):
 
     cache = compare_cache(shape, concurrency, baseline)
     record("选定长窗布局", f"{shape}，{cache}，C{concurrency}。以通过 SLA 的输出 TPM 选择。")
+    concurrency = stable_long(shape, concurrency, cache)
+    return finish_validation(shape, concurrency, cache)
+
+
+def stable_long(shape, concurrency, cache, *, trace=True):
     for target in dict.fromkeys((concurrency, *(point for point in (64, 48, 32, 16) if point < concurrency))):
-        hourly = timed(shape, target, 3600, trace=True, cache=cache)
+        hourly = timed(shape, target, 3600, trace=trace, cache=cache)
         if hourly and hourly.get("trace_overlapped_formal"):
             record("重跑正式窗口", f"{shape} C{target}，上次 trace 与正式窗口重叠。")
             hourly = timed(shape, target, 3600, cache=cache)
         if passing(hourly):
-            concurrency = target
+            return target
+    raise RuntimeError(f"{shape} produced no valid 60-minute point at or below C{concurrency}")
+
+
+def finish_cache_followup(shape, baseline):
+    cache = "l2-write-through"
+    tested_c = int(baseline["concurrency"])
+    record("补测 File L3", f"{shape} C{tested_c}，复核不同前缀边界，再测启用文件层的 900 秒。")
+    if not cache_change(shape, "status", backend="off") or not cache_change(shape, "flush"):
+        raise RuntimeError(f"could not verify the quiet L2 baseline before retesting {shape}")
+    file_verified = False
+    attached = False
+    for tokens, suffix in ((8192, 0), (16380, 0), (16384, 1024)):
+        if not cache_lab(shape, "l2", tokens, suffix) or not cache_change(shape, "flush"):
+            continue
+        attached = cache_change(shape, "attach", policy="wait_complete")
+        if not attached:
             break
-    else:
-        raise RuntimeError(f"{shape} produced no valid 60-minute point at or below C{concurrency}")
+        file_verified = cache_lab(shape, "l3", tokens, suffix)
+        if file_verified:
+            break
+        if not cache_change(shape, "flush") or not cache_change(shape, "detach"):
+            raise RuntimeError(f"could not safely detach the test L3 backend on {shape}")
+        attached = False
+
+    l3_mode = "l3-file-write-through"
+    result = None
+    if cache_change(shape, "flush") and cache_change(shape, "attach"):
+        attached = True
+        if cache_change(shape, "status", backend="file"):
+            result = timed(shape, tested_c, 900, cache=l3_mode)
+    return finish_file_comparison(shape, baseline, result, attached=attached, file_verified=file_verified)
+
+
+def finish_file_comparison(shape, baseline, result, *, attached, file_verified):
+    cache = "l2-write-through"
+    l3_mode = "l3-file-write-through"
+    tested_c = int(baseline["concurrency"])
+
+    def return_to_l2():
+        if not cache_change(shape, "flush") or not cache_change(shape, "detach"):
+            raise RuntimeError(f"could not restore the verified L2 configuration on {shape}")
+
+    if attached:
+        return_to_l2()
+    if not cache_change(shape, "status", backend="off"):
+        raise RuntimeError(f"L2 baseline state did not recover on {shape}")
+
+    if file_verified and cache_lab(shape, "l2", 16380, 0) and cache_change(shape, "flush"):
+        subdir = datetime.now(BEIJING).strftime("proof-%Y%m%dT%H%M%S%f")
+        store = Path("/mnt/data/deepseek-v41/cq-b200-agentx-l3") / shape / subdir
+        store.mkdir(mode=0o750)
+        record("验证冷 NVMe 复用", f"{shape}，两条服务端 16384-token 前缀，使用全新实验目录。")
+        if cache_change(shape, "attach", policy="wait_complete", store_subdir=subdir):
+            cold = cache_lab(shape, "l3", 16380, 0, store_subdir=subdir)
+            record("冷 NVMe 复用验证", "通过盘读及实效一致性检查。" if cold else "尚未同时通过盘读和实效检查。")
+            return_to_l2()
+
+    if (file_verified and passing(result) and (result["effective_storage_tokens"] or 0) > 0
+            and score(result) > score(baseline) and cache_change(shape, "attach")):
+        if cache_change(shape, "status", backend="file"):
+            hourly = timed(shape, tested_c, 3600, cache=l3_mode)
+            if passing(hourly) and (hourly["effective_storage_tokens"] or 0) > 0:
+                return finish_validation(shape, tested_c, l3_mode)
+        return_to_l2()
+    if not cache_change(shape, "status", backend="off"):
+        raise RuntimeError(f"L2 baseline state did not recover on {shape}")
+    stable_c = stable_long(shape, tested_c, cache, trace=False)
+    return finish_validation(shape, stable_c, cache)
+
+
+def finish_validation(shape, concurrency, cache):
     fixed_log = RUNS / f"{shape}-P01-P02-driver.log"
     record("启动定长检查", f"{shape}，P01/P02 C16。")
     environment = os.environ | {"DSV41_P_CACHE_CONTROL_TAG": cache}

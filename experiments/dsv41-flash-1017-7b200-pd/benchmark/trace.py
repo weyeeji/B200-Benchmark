@@ -153,8 +153,12 @@ def capture_role(role, arm, evidence, plan, log, point, progress, elapsed, simul
         report["request_utc"] = datetime.now(timezone.utc).isoformat()
         report["status"] = "request_dispatched"
         write_json(path, report)
-        request = Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST",
-                          headers={"Content-Type": "application/json"})
+        headers = {"Content-Type": "application/json"}
+        if role == "prefill" and any("/run/cq-b200-hicache-key" in argument for argument in arm.get("args", [])):
+            shape = arm["container"].removeprefix("dsv41-agentx-").removesuffix("-prefill")
+            key = (ROOT / "runs" / f".{shape}-hicache-admin").read_text(encoding="utf-8").strip()
+            headers["Authorization"] = "Bearer " + key
+        request = Request(endpoint, data=json.dumps(payload).encode("utf-8"), method="POST", headers=headers)
         with urlopen(request, timeout=15) as response:
             report["api"].update(response_status=response.status,
                                  response_body=response.read(16384).decode("utf-8", errors="replace").strip())

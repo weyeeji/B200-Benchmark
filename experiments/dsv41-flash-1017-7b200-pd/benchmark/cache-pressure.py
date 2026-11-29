@@ -57,6 +57,18 @@ def prompt_for(tokenizer, namespace, group, index, tokens):
                     "prompt_sha256": digest(prompt.encode()), "first_page_sha256": digest(str(expected[:64]).encode())}
 
 
+def with_suffix(tokenizer, namespace, group, index, prompt, item, suffix_tokens):
+    suffix, _ = prompt_for(tokenizer, namespace + "/probe-suffix", group, index, suffix_tokens)
+    base_ids = tokenizer.encode(prompt, add_special_tokens=False).ids
+    for separator in ("\n\n", "\n", " ", ""):
+        extended = prompt + separator + suffix
+        ids = tokenizer.encode(extended, add_special_tokens=False).ids
+        if ids[:len(base_ids)] == base_ids and len(ids) > len(base_ids):
+            return extended, item | {"tokens": len(ids), "shared_prefix_tokens": len(base_ids),
+                                     "prompt_sha256": digest(extended.encode())}
+    raise ValueError("Probe suffix changed the encoded token IDs of the seed prefix")
+
+
 def remaining(deadline, maximum):
     seconds = min(maximum, deadline - time.monotonic())
     if seconds <= 0:
@@ -249,8 +261,8 @@ def verify_cold_control(args, config):
     control_seed = json.loads((Path(control["seed_run"]) / "summary.json").read_text(encoding="utf-8"))
     if control_seed["status"] != "pass" or control_seed["stage"] != "seed" or control_seed["expected_tier"] != "l2":
         raise ValueError("The cold probe must be seeded in the L2 arm")
-    for key in ("namespace", "tokens", "hot_count", "model", "tokenizer_sha256"):
-        if config[key] != control["configuration"][key]:
+    for key in ("namespace", "tokens", "hot_count", "model", "tokenizer_sha256", "probe_suffix_tokens"):
+        if config.get(key, 0) != control["configuration"].get(key, 0):
             raise ValueError(f"Cold control and L3 probe mismatch: {key}")
     if control["router"] != args.router or control["prefill_metrics_url"] != args.metrics_url:
         raise ValueError("Cold control and L3 probe must use the same endpoint URLs")
@@ -317,6 +329,8 @@ def run(args):
     tokenizer_sha = digest(args.tokenizer.read_bytes())
     config = {"namespace": args.namespace, "tokens": args.tokens, "hot_count": args.hot_count,
               "fill_count": args.fill_count, "model": args.model, "tokenizer_sha256": tokenizer_sha}
+    if args.probe_suffix_tokens:
+        config["probe_suffix_tokens"] = args.probe_suffix_tokens
     source = None
     if args.seed_run:
         source = json.loads((args.seed_run / "summary.json").read_text(encoding="utf-8"))
@@ -333,7 +347,7 @@ def run(args):
             raise ValueError("File-page eviction requires a dedicated store that was empty before the seed")
     count = args.hot_count + args.fill_count
     cold = verify_cold_control(args, config) if args.gateway_aggregate_tier else None
-    if (args.tokens + 128) * count > args.input_token_budget:
+    if (args.tokens + args.probe_suffix_tokens + 128) * count > args.input_token_budget:
         raise ValueError("Configured requests and template allowance exceed the input token budget")
     args.output.mkdir(parents=True, exist_ok=False)
     tokenizer = Tokenizer.from_file(str(args.tokenizer))
@@ -363,6 +377,8 @@ def run(args):
             seen_pages.add(item["first_page_sha256"])
             if source and item["prompt_sha256"] != source["requests"][index]["prompt_sha256"]:
                 raise ValueError(f"Regenerated prompt {index} differs from the seed request")
+            if args.probe_suffix_tokens:
+                prompt, item = with_suffix(tokenizer, args.namespace, group, index, prompt, item, args.probe_suffix_tokens)
             if cold and item["prompt_sha256"] != cold["requests"][index]["prompt_sha256"]:
                 raise ValueError(f"Regenerated prompt {index} differs from the cold control")
             per_request = snapshot(args, args.output, f"request-{index:02d}-before", deadline) if cold else None
@@ -401,6 +417,7 @@ def main():
     parser.add_argument("--model", default=MODEL)
     parser.add_argument("--tokenizer", type=Path, default=Path.home() / "Benchmark/tokenizer/tokenizer.json")
     parser.add_argument("--tokens", type=int, default=16384)
+    parser.add_argument("--probe-suffix-tokens", type=int, default=0)
     parser.add_argument("--hot-count", type=int, default=2)
     parser.add_argument("--fill-count", type=int, default=0)
     parser.add_argument("--input-token-budget", type=int, default=65536)
@@ -423,6 +440,8 @@ def main():
         parser.error("Seed requires --expect l3 or l2")
     if args.stage == "probe" and (not args.seed_run or args.fill_count):
         parser.error("Probe requires --seed-run and replays only the hot prompts")
+    if args.probe_suffix_tokens < 0 or (args.probe_suffix_tokens and args.stage != "probe"):
+        parser.error("A nonnegative divergent suffix applies only to a probe")
     if args.expect == "l3" and not args.storage_dir:
         parser.error("L3 evidence requires the host --storage-dir")
     if args.require_block_read and (args.stage != "probe" or args.expect != "l3" or not args.block_device):

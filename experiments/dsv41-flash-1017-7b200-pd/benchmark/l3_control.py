@@ -22,7 +22,7 @@ STORAGE_OVERRIDE = {
 }
 
 
-def change(shape, action, policy="timeout", expected_backend=None):
+def change(shape, action, policy="timeout", expected_backend=None, store_subdir=None):
     key = (ROOT / "runs" / f".{shape}-hicache-admin").read_text(encoding="utf-8").strip()
     headers = {"Authorization": "Bearer " + key}
     path = "/hicache/storage-backend"
@@ -30,9 +30,14 @@ def change(shape, action, policy="timeout", expected_backend=None):
     if action == "attach":
         method = "PUT"
         headers["Content-Type"] = "application/json"
+        storage = dict(STORAGE_OVERRIDE)
+        if store_subdir is not None:
+            if not re.fullmatch(r"proof-[0-9A-Za-z]{1,40}", store_subdir):
+                raise ValueError("expected a dedicated proof directory name")
+            storage["file_storage_path"] += "/" + store_subdir
         data = json.dumps({
             "hicache_storage_backend": "file",
-            "hicache_storage_backend_extra_config_json": json.dumps(STORAGE_OVERRIDE),
+            "hicache_storage_backend_extra_config_json": json.dumps(storage),
             "hicache_storage_prefetch_policy": policy,
             "hicache_write_policy": "write_through",
         }).encode()
@@ -81,8 +86,11 @@ def main():
     parser.add_argument("action", choices=("attach", "detach", "flush", "status"))
     parser.add_argument("--prefetch-policy", choices=("timeout", "wait_complete"), default="timeout")
     parser.add_argument("--expect-backend", choices=("off", "file"))
+    parser.add_argument("--store-subdir", help="attach a new proof directory below the experiment's bind mount")
     args = parser.parse_args()
-    print(change(args.shape, args.action, args.prefetch_policy, args.expect_backend))
+    if args.store_subdir and args.action != "attach":
+        parser.error("--store-subdir applies only while attaching File L3")
+    print(change(args.shape, args.action, args.prefetch_policy, args.expect_backend, args.store_subdir))
 
 
 if __name__ == "__main__":
