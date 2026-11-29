@@ -1,4 +1,4 @@
-"""Opt-in AIPerf SSE IDs for the private SGLang P/D Chat endpoint."""
+"""Opt-in AIPerf SSE IDs for a configured private Chat endpoint."""
 
 from collections.abc import Mapping
 from functools import wraps
@@ -12,6 +12,7 @@ import warnings
 
 
 LOG_ENV = "CQ_B200_SSE_ID_LOG"
+DEFAULT_TARGET = "http://127.0.0.1:32300/v1/chat/completions"
 UUID_ID = re.compile(r"(?:[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})", re.IGNORECASE)
 MAX_PRELUDE_EVENTS = 8
 
@@ -23,14 +24,13 @@ def normalized_response_rid(value):
     return None
 
 
-def matches_target(url):
+def matches_target(url, expected=DEFAULT_TARGET):
     target = urlsplit(url)
-    return (target.scheme, target.netloc, target.path) == (
-        "http", "127.0.0.1:32300", "/v1/chat/completions",
-    )
+    expected = urlsplit(expected)
+    return (target.scheme, target.netloc, target.path) == (expected.scheme, expected.netloc, expected.path)
 
 
-def first_response_id(responses, sse_message_type):
+def first_response_id(responses, sse_message_type, *, accept_raw_id=False):
     for response in responses[:MAX_PRELUDE_EVENTS]:
         if not isinstance(response, sse_message_type):
             continue
@@ -43,7 +43,8 @@ def first_response_id(responses, sse_message_type):
             continue
         if isinstance(content, Mapping) and content.get("object") == "chat.completion.chunk":
             response_id = content.get("id")
-            if normalized_response_rid(response_id) is not None:
+            valid_raw_id = accept_raw_id and isinstance(response_id, str) and 0 < len(response_id) <= 256
+            if valid_raw_id or normalized_response_rid(response_id) is not None:
                 return response_id, response.perf_ns
     return None
 
@@ -63,7 +64,7 @@ def append_id(output, request_id, response_id, perf_ns, utc_ns):
         os.close(descriptor)
 
 
-def install(output):
+def install(output, *, target=DEFAULT_TARGET, accept_raw_id=False):
     """Install in an AIPerf child process. The original requests are left intact."""
     from aiperf.common.models import SSEMessage
     from aiperf.common.monotonic_clock import process_clock
@@ -85,9 +86,9 @@ def install(output):
         record = await original(self, request_info, payload, first_token_callback=first_token_callback)
         request_id = request_info.x_request_id
         if not (isinstance(request_id, str) and UUID_ID.fullmatch(request_id) and record.responses
-                and matches_target(self.get_url(request_info))):
+                and matches_target(self.get_url(request_info), target)):
             return record
-        if match := first_response_id(record.responses, SSEMessage):
+        if match := first_response_id(record.responses, SSEMessage, accept_raw_id=accept_raw_id):
             response_id, perf_ns = match
             try:
                 append_id(output, request_id, response_id, perf_ns, process_clock().wall_ns_at(perf_ns))
@@ -104,4 +105,5 @@ def install(output):
 def install_from_env():
     """Call from the run-local sitecustomize in each AIPerf subprocess."""
     if output := os.environ.get(LOG_ENV):
-        install(output)
+        install(output, target=os.environ.get("CQ_B200_SSE_ENDPOINT", DEFAULT_TARGET),
+                accept_raw_id=os.environ.get("CQ_B200_SSE_RAW_RESPONSE_ID") == "1")
