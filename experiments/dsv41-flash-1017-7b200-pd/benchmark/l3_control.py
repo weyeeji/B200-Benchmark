@@ -2,8 +2,11 @@
 """Control the experiment's loopback Prefill HiCache and keep admin keys local."""
 
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
+import re
+import subprocess
 from urllib.request import Request, urlopen
 
 
@@ -19,7 +22,7 @@ STORAGE_OVERRIDE = {
 }
 
 
-def change(shape, action, policy="timeout"):
+def change(shape, action, policy="timeout", expected_backend=None):
     key = (ROOT / "runs" / f".{shape}-hicache-admin").read_text(encoding="utf-8").strip()
     headers = {"Authorization": "Bearer " + key}
     path = "/hicache/storage-backend"
@@ -43,8 +46,33 @@ def change(shape, action, policy="timeout"):
         raise ValueError(f"unknown operation {action}")
 
     request = Request(PREFILL + path, data=data, headers=headers, method=method)
+    started = datetime.now(timezone.utc).isoformat()
     with urlopen(request, timeout=65) as response:
-        return response.read().decode()
+        result = response.read().decode()
+    if action == "status" and expected_backend is not None:
+        status = json.loads(result)
+        backend = status["hicache_storage_backend"] or "off"
+        if backend != expected_backend or status["hicache_write_policy"] != "write_through":
+            raise RuntimeError(f"expected {expected_backend} with write_through, observed {status}")
+        if backend == "file" and status["hicache_storage_prefetch_policy"] != policy:
+            raise RuntimeError(f"expected {policy} on the file backend, observed {status}")
+    if action in ("attach", "flush") and shape in ("3p4d", "4p2d"):
+        # Check every leader, including flush where the pinned frontend reports
+        # the first DP reply rather than the merged result.
+        engine = f"dsv41-agentx-{shape}-prefill"
+        logs = subprocess.check_output(
+            ["docker", "logs", "--since", started, engine], stderr=subprocess.STDOUT,
+            text=True, timeout=12,
+        )
+        confirmation = ("Cache flushed successfully" if action == "flush"
+                        else "Attached HiCache storage backend: file")
+        ranks = {int(match[1]) for line in logs.splitlines() if confirmation in line
+                 and (match := re.search(r"\bDP(\d+)\b", line))}
+        expected = set(range(3 if shape == "3p4d" else 4))
+        if ranks != expected:
+            raise RuntimeError(f"{action} confirmation is missing for Prefill DP ranks {sorted(expected - ranks)}")
+        return json.dumps({"response": result, "verified_prefill_dp_ranks": sorted(ranks)})
+    return result
 
 
 def main():
@@ -52,8 +80,9 @@ def main():
     parser.add_argument("shape", choices=("2p4d", "3p4d", "4p2d", "2p2d"))
     parser.add_argument("action", choices=("attach", "detach", "flush", "status"))
     parser.add_argument("--prefetch-policy", choices=("timeout", "wait_complete"), default="timeout")
+    parser.add_argument("--expect-backend", choices=("off", "file"))
     args = parser.parse_args()
-    print(change(args.shape, args.action, args.prefetch_policy))
+    print(change(args.shape, args.action, args.prefetch_policy, args.expect_backend))
 
 
 if __name__ == "__main__":

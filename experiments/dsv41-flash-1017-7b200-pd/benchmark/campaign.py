@@ -145,6 +145,24 @@ def timed(shape, concurrency, seconds, *, trace=False, cache="l2"):
     rows = summarize(evidence, shape)
     if trace and evidence is not None:
         run([PYTHON, HERE / "trace.py", "summarize", evidence], evidence / "trace-summary.log")
+        path = evidence / "gpu-trace.json"
+        capture = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        overlap = any(rank.get("has_gpu_activity_at_or_after_formal_start")
+                      for group in capture.get("captures", []) for rank in group["ranks"])
+        record("预热 GPU trace", f"{capture.get('status', 'unavailable')}，正式窗口重叠 {overlap}。证据 {evidence.name}。")
+        if rows:
+            rows[0]["trace_overlapped_formal"] = overlap
+    if rows and cache == "l3-file-write-through":
+        path = evidence / "analysis.json"
+        analysis = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {}
+        points = analysis.get("points") or [{}]
+        observer = points[0].get("observer", {})
+        counters = (observer.get("roles", {}).get("prefill", {}).get("counter_deltas", {})
+                    if observer.get("scope") == "formal send phase" else {})
+        delta = (counters.get("sglang:prefill_effective_tokens_total/storage_hit") or {}).get("delta")
+        rows[0]["effective_storage_tokens"] = delta
+        detail = f"{delta:,.0f} 个" if delta is not None else "指标缺失"
+        record("正式窗口 L3 实效命中", f"{detail}。证据 {evidence.name}。")
     return rows[0] if rows else None
 
 
@@ -192,10 +210,13 @@ def restore(shape, mapping):
         raise RuntimeError(f"restoring {shape} after the L3 trial failed")
 
 
-def cache_change(shape, action, *, policy="timeout"):
+def cache_change(shape, action, *, policy="timeout", backend=None):
     stamp = datetime.now(BEIJING).strftime("%Y%m%dT%H%M%S.%f")
     log = RUNS / f"{shape}-hicache-{action}-{stamp}.log"
-    code = run([PYTHON, HERE / "l3_control.py", shape, action, "--prefetch-policy", policy], log)
+    command = [PYTHON, HERE / "l3_control.py", shape, action, "--prefetch-policy", policy]
+    if backend is not None:
+        command.extend(("--expect-backend", backend))
+    code = run(command, log)
     if code:
         record("HiCache 管理接口返回错误", f"{action} · {log.name}。")
     return code == 0
@@ -204,10 +225,12 @@ def cache_change(shape, action, *, policy="timeout"):
 def cache_lab(shape, mode):
     driver = HERE / "cache-lab.sh"
     if not driver.is_file():
-        return
+        record("固定前缀缓存核验", f"{mode} 缺少运行入口 {driver.name}。")
+        return False
     output = RUNS / f"{shape}-{mode}-prefix-lab.log"
     code = run([driver, shape, mode], output)
     record("固定前缀缓存核验", f"{mode} {'通过' if code == 0 else '失败'}。证据 {output.name}。")
+    return code == 0
 
 
 def compare_cache(shape, concurrency, original):
@@ -221,15 +244,24 @@ def compare_cache(shape, concurrency, original):
         stash_failed_start(shape)
         restore(shape, saved)
         return "l2"
-    if not cache_change(shape, "status"):
+    if not cache_change(shape, "status", backend="off"):
         restore(shape, saved)
         return "l2"
 
-    cache_lab(shape, "l2")
+    l2_verified = cache_lab(shape, "l2")
     if not cache_change(shape, "flush"):
         restore(shape, saved)
         return "l2"
     l2 = timed(shape, concurrency, 900, cache="l2-write-through")
+
+    prefer_l2_wt = passing(l2) and score(l2) >= score(original)
+
+    if not l2_verified:
+        record("NVMe L3 暂缓", "冷前缀对照未通过，保留有效的 L2 配置。")
+        if prefer_l2_wt:
+            return "l2-write-through"
+        restore(shape, saved)
+        return "l2"
 
     if not cache_change(shape, "flush"):
         restore(shape, saved)
@@ -240,26 +272,39 @@ def compare_cache(shape, concurrency, original):
         if deployment(shape, "stop"):
             raise RuntimeError(f"failed to stop {shape} before enabling the file backend")
         archive(shape, "l2-wt-before-file")
-        if deployment(shape, "start", environment=environment | {"DSV41_L3_BOOT_FILE": "1"}) or not smoke(shape):
+        boot_environment = environment | {"DSV41_L3_BOOT_FILE": "1", "DSV41_L3_BOOT_PREFETCH_POLICY": "wait_complete"}
+        if deployment(shape, "start", environment=boot_environment) or not smoke(shape):
             stash_failed_start(shape)
             restore(shape, saved)
             return "l2"
-    cache_change(shape, "status")
-    cache_lab(shape, "l3")
+    l3_verified = cache_change(shape, "status", backend="file", policy="wait_complete") and cache_lab(shape, "l3")
     if not cache_change(shape, "flush"):
         restore(shape, saved)
         return "l2"
-    if not booted_file:
-        if not cache_change(shape, "detach") or not cache_change(shape, "attach", policy="timeout"):
-            restore(shape, saved)
-            return "l2"
-    l3 = timed(shape, concurrency, 900, cache="l3-file-write-through")
-
-    if score(l3) >= max(score(l2), score(original)) and passing(l3):
-        return "l3-file-write-through"
-    if score(l2) >= score(original) and passing(l2):
-        if cache_change(shape, "flush") and cache_change(shape, "detach"):
+    detached = cache_change(shape, "detach")
+    l3 = None
+    if l3_verified:
+        if detached and cache_change(shape, "attach") and cache_change(shape, "status", backend="file"):
+            l3 = timed(shape, concurrency, 900, cache="l3-file-write-through")
+        else:
+            if deployment(shape, "stop"):
+                raise RuntimeError(f"failed to stop {shape} before changing the L3 prefetch policy")
+            archive(shape, "l3-lab-before-timeout")
+            boot_environment = environment | {"DSV41_L3_BOOT_FILE": "1"}
+            if deployment(shape, "start", environment=boot_environment) == 0 and smoke(shape):
+                if cache_change(shape, "status", backend="file"):
+                    l3 = timed(shape, concurrency, 900, cache="l3-file-write-through")
+            else:
+                stash_failed_start(shape)
+        if (passing(l3) and (l3["effective_storage_tokens"] or 0) > 0
+                and score(l3) >= max(score(l2), score(original))):
+            return "l3-file-write-through"
+        if (prefer_l2_wt and cache_change(shape, "flush") and cache_change(shape, "detach")
+                and cache_change(shape, "status", backend="off")):
             return "l2-write-through"
+    elif prefer_l2_wt and detached and cache_change(shape, "status", backend="off"):
+        return "l2-write-through"
+
     restore(shape, saved)
     return "l2"
 
@@ -269,62 +314,102 @@ def main():
     parser.add_argument("--first-log", type=Path, required=True)
     parser.add_argument("--first-pid", type=int, required=True)
     parser.add_argument("--resume-candidate", action="store_true")
+    parser.add_argument("--candidate-log", type=Path, help="adopt an in-flight seven-card C64 run")
+    parser.add_argument("--candidate-pid", type=int)
     args = parser.parse_args()
+    if bool(args.candidate_log) != bool(args.candidate_pid):
+        parser.error("--candidate-log and --candidate-pid are required together")
     first = wait_first(args.first_log, args.first_pid)
     first_rows = summarize(first, "2p4d")
     base = first_rows[0] if first_rows else None
     initial_shape = "2p4d"
     if not first_rows:
+        if args.candidate_log:
+            raise RuntimeError("cannot adopt the candidate without the first point's completed summary")
         stash_failed_start("2p4d")
         if not switch("2p4d", "2p2d"):
             raise RuntimeError("six-card and known four-card startup both failed")
         initial_shape = "2p2d"
         base = timed(initial_shape, 64, 900)
 
-    candidate_started = switch(initial_shape, "3p4d", resume=args.resume_candidate)
-    candidate = timed("3p4d", 64, 900) if candidate_started else None
-    if candidate_started and score(candidate) > score(base):
-        shape, baseline = "3p4d", candidate
+    if args.candidate_log:
+        candidate_started = True
+        candidate_rows = summarize(wait_first(args.candidate_log, args.candidate_pid), "3p4d")
+        candidate = candidate_rows[0] if candidate_rows else None
     else:
-        shape, baseline = initial_shape, base
-        if not switch("3p4d" if candidate_started else None, shape, resume=True):
-            raise RuntimeError(f"could not restore {shape}")
-
-    if passing(baseline):
-        concurrency = 64
-        high = timed(shape, 80, 900)
-        if score(high) > score(baseline):
-            concurrency = 80
-            baseline = high
-    else:
-        for concurrency in (48, 32, 16):
-            baseline = timed(shape, concurrency, 900)
-            if passing(baseline):
+        candidate_started = switch(initial_shape, "3p4d", resume=args.resume_candidate)
+        candidate = timed("3p4d", 64, 900) if candidate_started else None
+    if candidate is not None and not passing(candidate) and not passing(base):
+        for target in (48, 32, 16):
+            candidate = timed("3p4d", target, 900)
+            if passing(candidate):
                 break
-        else:
-            raise RuntimeError(f"{shape} produced no valid passing load point")
+    if passing(candidate):
+        candidate = max((candidate, timed("3p4d", 68, 900)), key=score)
+
+    if not switch("3p4d" if candidate_started else None, initial_shape, resume=True):
+        raise RuntimeError(f"could not restore {initial_shape}")
+    if passing(base):
+        base = max((base, timed(initial_shape, 68, 900)), key=score)
+    else:
+        for target in (48, 32, 16):
+            base = timed(initial_shape, target, 900)
+            if passing(base):
+                break
+
+    shape, baseline = initial_shape, base
+    if passing(candidate) and score(candidate) >= score(base):
+        if switch(initial_shape, "3p4d", resume=True):
+            shape, baseline = "3p4d", candidate
+        elif not switch(None, initial_shape, resume=True):
+            raise RuntimeError(f"could not restore {initial_shape} after the seven-card restart")
+
+    if not passing(baseline):
+        raise RuntimeError(f"{shape} produced no valid passing load point")
+    baseline = max((baseline, timed(shape, 80, 900)), key=score)
+    concurrency = int(baseline["concurrency"])
+
+    # The previously verified four-card C68 reached higher TPM than six-card C64.
+    # Rerun the four-card point on this campaign before selecting the longer run.
+    if shape != "2p2d" and score(baseline) < 189_210:
+        started = switch(shape, "2p2d")
+        four = timed("2p2d", 68, 900) if started else None
+        if score(four) > score(baseline):
+            shape, concurrency, baseline = "2p2d", 68, four
+        elif not switch("2p2d" if started else None, shape, resume=True):
+            raise RuntimeError(f"could not restore {shape} after the four-card comparison")
 
     cache = compare_cache(shape, concurrency, baseline)
     record("选定长窗布局", f"{shape}，{cache}，C{concurrency}。以通过 SLA 的输出 TPM 选择。")
-    hourly = timed(shape, concurrency, 3600, trace=True, cache=cache)
-    if not passing(hourly) and concurrency > 32:
-        lower = 64 if concurrency == 80 else max(32, concurrency - 16)
-        alternate = timed(shape, lower, 3600, cache=cache)
-        if passing(alternate):
-            concurrency = lower
+    for target in dict.fromkeys((concurrency, *(point for point in (64, 48, 32, 16) if point < concurrency))):
+        hourly = timed(shape, target, 3600, trace=True, cache=cache)
+        if hourly and hourly.get("trace_overlapped_formal"):
+            record("重跑正式窗口", f"{shape} C{target}，上次 trace 与正式窗口重叠。")
+            hourly = timed(shape, target, 3600, cache=cache)
+        if passing(hourly):
+            concurrency = target
+            break
+    else:
+        raise RuntimeError(f"{shape} produced no valid 60-minute point at or below C{concurrency}")
     fixed_log = RUNS / f"{shape}-P01-P02-driver.log"
     record("启动定长检查", f"{shape}，P01/P02 C16。")
     environment = os.environ | {"DSV41_P_CACHE_CONTROL_TAG": cache}
-    run([HERE / "run-fixed.sh", shape, "16"], fixed_log, environment=environment)
-    summarize(find_run(fixed_log), shape, stages=False)
+    fixed_exit = run([HERE / "run-fixed.sh", shape, "16"], fixed_log, environment=environment)
+    fixed = summarize(find_run(fixed_log), shape, stages=False)
+    if fixed_exit or len(fixed) != 2 or not all(map(passing, fixed)):
+        record("定长检查未全部达标", f"P01/P02 · 退出码 {fixed_exit}，{fixed_log.name}。")
 
     finite_log = RUNS / f"{shape}-finite-driver.log"
     record("启动有限全量回放", f"{shape}，C{concurrency}，393 条根轨迹。")
     finite_exit = run([HERE / "run-finite.sh", shape, str(concurrency)], finite_log, environment=environment)
+    finished = False
     evidence = find_run(finite_log)
     if evidence is not None and (evidence / "replay/coverage.json").is_file():
         run([PYTHON, HERE / "finite-summary.py", evidence], evidence / "summarize.log")
         result = json.loads((evidence / "finite-summary.json").read_text(encoding="utf-8"))
+        finished = result["selected_roots"] == result["complete_roots"] == 393 and (
+            result["expected_requests"] == result["successful_requests"] == 98_827
+        )
         record("有限全量核对", (
             f"{result['status']}，完整根轨迹 {result['complete_roots']}/{result['selected_roots']}，"
             f"成功 {result['successful_requests']}/{result['expected_requests']}。证据 {evidence.name}。"
@@ -332,7 +417,7 @@ def main():
     else:
         record("有限全量未产出覆盖清单", f"退出码 {finite_exit}，{finite_log.name}。")
     run([PYTHON, ROOT / "tutorial-src/build.py", "--remote-copy"], RUNS / "tutorial-build.log")
-    return finite_exit
+    return finite_exit or int(not finished)
 
 
 if __name__ == "__main__":

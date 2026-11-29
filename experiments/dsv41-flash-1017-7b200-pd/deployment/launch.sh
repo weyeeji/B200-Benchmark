@@ -65,7 +65,12 @@ engine_command() {
         port=$prefill_port
         numa=$prefill_numa
         assigned=("${prefill_gpus[@]}")
-        fraction=${DSV41_P_FRACTION:-0.92}
+        if [[ "$scenario" == 3p4d ]]; then
+            # Large batched prefill needs a separate MoE workspace budget.
+            fraction=${DSV41_P_FRACTION:-0.82}
+        else
+            fraction=${DSV41_P_FRACTION:-0.92}
+        fi
         running=${DSV41_P_RUNNING:-64}
         graph=16
         tails=256
@@ -84,7 +89,8 @@ engine_command() {
                 'exec python3 -m sglang.launch_server "$@" --admin-api-key "$(cat /run/cq-b200-hicache-key)"' --)
         fi
         if [[ "$l3_boot" == 1 ]]; then
-            extra+=(--hicache-storage-backend file --hicache-storage-prefetch-policy timeout
+            extra+=(--hicache-storage-backend file
+                     --hicache-storage-prefetch-policy "${DSV41_L3_BOOT_PREFETCH_POLICY:-timeout}"
                      --hicache-storage-backend-extra-config "$l3_settings")
         fi
     else

@@ -51,6 +51,8 @@ benchmark/run-fixed.sh 2p4d 16
 
 `first-point.sh` 先验证两侧流式和 Mooncake 传输，成功后才进入 900 秒的定时档。GPU 0–1 是 Prefill，GPU 3–4 和 5–6 是两个 Decode 副本。七卡候选 `3p4d` 保持两侧 attention TP1，并将 P 的草稿 MoE 权重按 TP3 切分。所有 P03 定时与有限档固定 DSpark 模拟接受长度 3.5。
 
+`campaign.py` 用相同的 P03 指标比较六卡和七卡的 C64。七卡有达标点时补 C68，六卡有达标点时也补 C68，再用领先的布局测 C80。若新结果低于历史四卡 C68 的 189,210 TPM，则在同批实验中复测四卡。以已测且通过 SLA 的输出 TPM 选择长窗布局。
+
 路由、P、D、第二个 D 的端口分别为 32300、32301、32302、32305。GPU/DCGM 与 P/D 队列使用同主机纳秒时戳采集。每个测点保存布局、启动参数、计时和原始采样。运行摘要在 `runs/<测点>/analysis.json`，阶段对齐在 `request-stages.json`，完整语料对账摘要在 `finite-summary.json`。
 
 不同发流窗口的分母需保留。主表使用 Benchmark 的首发至最后响应时间。按 5、15、30、60 分钟切取的请求群组另报时间窗与排空。正式性能跑和单独的预热 trace 分开记，原始 Docker 日志、Profiler trace、逐请求 JSONL 保存在远端。
@@ -64,17 +66,21 @@ benchmark/run-fixed.sh 2p4d 16
 ```bash
 py=/home/user/Benchmark/.venv/bin/python
 shape=2p4d
-"$py" benchmark/l3_control.py "$shape" status
+"$py" benchmark/l3_control.py "$shape" status --expect-backend off
 benchmark/cache-lab.sh "$shape" l2
 "$py" benchmark/l3_control.py "$shape" flush
 DSV41_P_CACHE_CONTROL_TAG=l2-write-through benchmark/run-timed.sh "$shape" 64 900
 "$py" benchmark/l3_control.py "$shape" flush
 "$py" benchmark/l3_control.py "$shape" attach --prefetch-policy wait_complete
+"$py" benchmark/l3_control.py "$shape" status --expect-backend file --prefetch-policy wait_complete
 benchmark/cache-lab.sh "$shape" l3
 "$py" benchmark/l3_control.py "$shape" flush
 "$py" benchmark/l3_control.py "$shape" detach
 "$py" benchmark/l3_control.py "$shape" attach --prefetch-policy timeout
+"$py" benchmark/l3_control.py "$shape" status --expect-backend file --prefetch-policy timeout
 DSV41_P_CACHE_CONTROL_TAG=l3-file-write-through benchmark/run-timed.sh "$shape" 64 900
 ```
 
 固定前缀实验检查实际 storage 命中和有效 token。`dm-1` 为 XFS 数据卷，`nvme1n1`–`nvme4n1` 为底层盘，统计不能叠加。空目录首次使用时可对本实验新建的文件发出页缓存释放建议。文件层命中和块设备是否读盘分别记录。
+
+选择 L3 进入 3,600 秒窗口前，正式 `timeout` 档需要观察到 Prefill 的有效 storage token 增量，同时通过 SLA 并达到已测 L2 的输出 TPM。
