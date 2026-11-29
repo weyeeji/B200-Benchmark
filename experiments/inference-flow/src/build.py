@@ -41,7 +41,7 @@ OBSERVATIONS = [
     {"name":"GLM 六卡，15 分钟 AgentX C8","source":"正式窗口",
      "href":GLM+"run-index.json",
      "value":"259 条正式请求全部成功。输出 14,814 TPM，TTFT P99 21.37 s，TPOT P99 7.81 ms。",
-     "note":"2026-11-29 gxeng，900 s 发流，最后响应在截流后约 13.38 s。"},
+     "note":"2026-11-29 gxeng，900 s 发流，最后响应在截流后约 13.38 s。预热导出的类型统计另有 45 个 other 标签，未计入正式行。"},
 ]
 
 

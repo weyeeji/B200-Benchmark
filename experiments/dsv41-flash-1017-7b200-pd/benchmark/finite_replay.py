@@ -151,7 +151,7 @@ def run(args):
     phase = {"name": "finite", "kind": "profiling", "type": "concurrency",
              "timing_mode": "agentic_replay", "sessions": "all", "concurrency": args.concurrency}
     if args.trace_idle_seconds is not None:
-        phase["trace_idle_gap_cap_seconds"] = args.trace_idle_seconds
+        corpus_config["trace_idle_gap_cap_seconds"] = args.trace_idle_seconds
     if args.system_idle_seconds is not None:
         phase["system_idle_gap_cap_seconds"] = args.system_idle_seconds
     # JSON is valid YAML. The AIPerf run adapter replaces the stop count with

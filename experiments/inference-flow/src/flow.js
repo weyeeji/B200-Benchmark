@@ -374,7 +374,8 @@ function renderMemoryCards() {
     a.href=item.href;li.append(a);
     return li;
   }));
-  setMemoryRank(0);
+  const firstActive=memRanks().findIndex(rank=>rank.parts.length&&rank.totalGiB!==0);
+  setMemoryRank(Math.max(0,firstActive));
 }
 function setMemoryLayout() {
   const layout=memLayout();
