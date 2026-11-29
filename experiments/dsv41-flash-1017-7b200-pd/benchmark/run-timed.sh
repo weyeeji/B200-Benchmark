@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+shape=${1:?Missing shape}
+concurrency=${2:?Missing concurrency}
+duration=${3:?Missing duration}
+directory="$(cd -- "$(dirname -- "$0")" && pwd)"
+experiment="$(dirname "$directory")"
+project=/home/user/Benchmark
+python="$project/.venv/bin/python"
+stamp="$(date -u +%Y%m%dT%H%M%S.%NZ)"
+evidence="$experiment/runs/$stamp-$shape-C$concurrency-${duration}s"
+mkdir -p "$evidence"
+printf '%s\n' "$evidence"
+observations=()
+if [[ "$shape" == 2p4d ]]; then observations+=(--decode-secondary); fi
+exec "$python" "$directory/observe.py" --evidence "$evidence" "${observations[@]}" -- \
+    "$python" -u "$directory/timed.py" run --shape "$shape" --concurrency "$concurrency" \
+    --duration "$duration" --evidence "$evidence"

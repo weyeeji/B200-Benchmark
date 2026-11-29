@@ -1,0 +1,80 @@
+# AgentX 全量单次回放
+
+在 `gxeng` 的 `~/Benchmark` 中运行。回放使用已固定版本的 393 条 Weka 根轨迹、本地分词器和 AIPerf 0.14.0。每条根轨迹从第 0 轮发流一次。活跃轨迹树达到并发上限后，等其中一棵树的根和所有子代理排空再补入下一条。子代理的派发、等待、加入依赖和请求间隔由 AIPerf 处理。
+
+```bash
+cd ~/Benchmark
+runner=experiments/dsv41-flash-1017-7b200-pd/benchmark/finite_replay.py
+
+# 离线生成所选语料的请求清单。
+.venv/bin/python "$runner" run --plan-only \
+    --model "$MODEL_ID" --concurrency "$CONCURRENCY" \
+    --output "$PLAN_DIR"
+
+# 使用部署清单中的服务端点和并发。
+.venv/bin/python "$runner" run \
+    --url "$ENDPOINT" --model "$MODEL_ID" --concurrency "$CONCURRENCY" \
+    --output "$RUN_DIR"
+```
+
+每次使用新输出目录。`--metrics-url` 可重复传入 P/D 侧指标地址。默认保留语料中的空闲间隔和依赖。需要复用历史 P03 的空闲间隔压缩口径时，显式传入 `--trace-idle-seconds 300 --system-idle-seconds 10`，并将配置和结果一同保存。运行以整批轨迹树排空为终点。
+
+`expected.json` 列出冻结后的原始根轨迹和转换后的请求身份。`coverage.json` 列出成功根、缺失请求、失败与取消、重复请求及意外记录，并和 AIPerf 的退出状态一起判定覆盖率。`formal/` 存放 AIPerf 原始逐请求与聚合指标，`aiperf.log` 存放运行日志。
+
+分批时通过 `--roots-file` 指定各批互不重叠的根轨迹 ID，每行一个。全部批次完成后执行：
+
+```bash
+.venv/bin/python "$runner" audit "$BATCH_1" "$BATCH_2" --output "$AUDIT_JSON"
+```
+
+合并核对会检查版本、根轨迹清单、重复覆盖和缺失。中断批次保留原输出，核对结果会列出仍缺失的轨迹。脚本只执行指定的新一批轨迹。
+
+本机回归验证使用合成的三棵轨迹树，检查两种子代理调度、逐轮时序、并发槽位归还与失败核对。
+
+```bash
+.venv/bin/python experiments/dsv41-flash-1017-7b200-pd/benchmark/check_finite_replay.py "$CHECK_DIR"
+```
+
+## 本轮 DeepSeek PD 实验
+
+在 `gxeng` 上执行以下命令。部署启动脚本在相邻的 `deployment/`，压测仅通过本机 OpenAI 兼容入口发请求。
+
+```bash
+cd ~/Benchmark/experiments/dsv41-flash-1017-7b200-pd
+deployment/launch.sh 2p4d print
+deployment/launch.sh 2p4d start
+benchmark/first-point.sh 2p4d 64
+benchmark/run-timed.sh 2p4d 64 3600
+benchmark/run-finite.sh 2p4d 64
+benchmark/run-fixed.sh 2p4d 16
+```
+
+`first-point.sh` 先验证两侧流式和 Mooncake 传输，成功后才进入 900 秒的定时档。GPU 0–1 是 Prefill，GPU 3–4 和 5–6 是两个 Decode 副本。七卡候选 `3p4d` 保持两侧 attention TP1，并将 P 的草稿 MoE 权重按 TP3 切分。所有 P03 定时与有限档固定 DSpark 模拟接受长度 3.5。
+
+路由、P、D、第二个 D 的端口分别为 32300、32301、32302、32305。GPU/DCGM 与 P/D 队列使用同主机纳秒时戳采集。每个测点保存布局、启动参数、计时和原始采样。运行摘要在 `runs/<测点>/analysis.json`，阶段对齐在 `request-stages.json`，完整语料对账摘要在 `finite-summary.json`。
+
+不同发流窗口的分母需保留。主表使用 Benchmark 的首发至最后响应时间。按 5、15、30、60 分钟切取的请求群组另报时间窗与排空。正式性能跑和单独的预热 trace 分开记，原始 Docker 日志、Profiler trace、逐请求 JSONL 保存在远端。
+
+本轮旧 GLM 容器及私有启动配置保留在远端 `runs/previous-glm-service/`。DeepSeek 布局由 `deployment/launch.sh <布局> stop` 停止。现有配置的 DeepSeek 容器可按相同脚本的 `resume` 恢复。
+
+## L2 与本地 NVMe L3 对照
+
+用 `DSV41_L3_TRIAL=1 DSV41_P_WRITE_POLICY=write_through` 启动对照用的同一布局。启动时生成私有的管理凭据，把本实验的 `/mnt/data/deepseek-v41/cq-b200-agentx-l3/<布局>` 挂载到 Prefill。两个对照档固定 GPU、L2 容量、write_through、Prefill 分块、并发和随机种子。
+
+```bash
+py=/home/user/Benchmark/.venv/bin/python
+shape=2p4d
+"$py" benchmark/l3_control.py "$shape" status
+benchmark/cache-lab.sh "$shape" l2
+"$py" benchmark/l3_control.py "$shape" flush
+DSV41_P_CACHE_CONTROL_TAG=l2-write-through benchmark/run-timed.sh "$shape" 64 900
+"$py" benchmark/l3_control.py "$shape" flush
+"$py" benchmark/l3_control.py "$shape" attach --prefetch-policy wait_complete
+benchmark/cache-lab.sh "$shape" l3
+"$py" benchmark/l3_control.py "$shape" flush
+"$py" benchmark/l3_control.py "$shape" detach
+"$py" benchmark/l3_control.py "$shape" attach --prefetch-policy timeout
+DSV41_P_CACHE_CONTROL_TAG=l3-file-write-through benchmark/run-timed.sh "$shape" 64 900
+```
+
+固定前缀实验检查实际 storage 命中和有效 token。`dm-1` 为 XFS 数据卷，`nvme1n1`–`nvme4n1` 为底层盘，统计不能叠加。空目录首次使用时可对本实验新建的文件发出页缓存释放建议。文件层命中和块设备是否读盘分别记录。
