@@ -312,15 +312,32 @@ def compare_cache(shape, concurrency, original):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--first-log", type=Path, required=True)
-    parser.add_argument("--first-pid", type=int, required=True)
+    parser.add_argument("--first-log", type=Path)
+    parser.add_argument("--first-pid", type=int)
     parser.add_argument("--resume-candidate", action="store_true")
     parser.add_argument("--candidate-log", type=Path, help="adopt an in-flight seven-card C64 run")
     parser.add_argument("--candidate-pid", type=int)
     parser.add_argument("--candidate-c68-log", type=Path, help="adopt an in-flight seven-card C68 run")
     parser.add_argument("--candidate-c68-pid", type=int)
     parser.add_argument("--try-replicated-decode", action="store_true")
+    parser.add_argument("--selected-shape", choices=("2p4d", "3p4d", "3p2x2d", "2p2d"))
+    parser.add_argument("--selected-evidence", type=Path, help="resume after layout selection from a passing measured point")
     args = parser.parse_args()
+    if bool(args.selected_shape) != bool(args.selected_evidence):
+        parser.error("--selected-shape and --selected-evidence are required together")
+    if args.selected_shape:
+        shape = args.selected_shape
+        evidence = args.selected_evidence.resolve()
+        if evidence.parent != RUNS or not evidence.is_dir():
+            parser.error("selected evidence must be an attempt under this campaign's runs")
+        rows = benchmark_rows(evidence)
+        if len(rows) != 1 or not passing(rows[0]) or rows[0]["experiment"] != "P03":
+            raise RuntimeError(f"could not load a passing selected P03 measurement from {evidence}")
+        if not switch(None, shape, resume=True):
+            raise RuntimeError(f"restarting selected layout {shape} failed")
+        return finish_campaign(shape, rows[0])
+    if not args.first_log or not args.first_pid:
+        parser.error("--first-log and --first-pid are required for a new layout comparison")
     if bool(args.candidate_log) != bool(args.candidate_pid):
         parser.error("--candidate-log and --candidate-pid are required together")
     if bool(args.candidate_c68_log) != bool(args.candidate_c68_pid) or (args.candidate_c68_log and not args.candidate_log):
@@ -386,6 +403,10 @@ def main():
 
     if not passing(baseline):
         raise RuntimeError(f"{shape} produced no valid passing load point")
+    return finish_campaign(shape, baseline)
+
+
+def finish_campaign(shape, baseline):
     baseline = max((baseline, timed(shape, 80, 900)), key=score)
     concurrency = int(baseline["concurrency"])
 

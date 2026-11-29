@@ -246,16 +246,28 @@ start_engine() {
     "${command[@]}"
 }
 
+check_gpu_owners() {
+    local selected owners
+    selected=$(IFS=,; printf '%s,' "${prefill_gpus[@]}"; printf '%s' "${decode_gpus[*]}")
+    owners=$(nvidia-smi -i "$selected" --query-compute-apps=pid --format=csv,noheader,nounits)
+    if [[ -n "$owners" ]]; then
+        printf 'GPUs %s still have active compute processes. Check nvidia-smi before starting %s.\n' "$selected" "$scenario" >&2
+        return 1
+    fi
+}
+
 case "$action" in
     prefill|decode|decode-secondary) start_engine "$action" ;;
     router) "${router[@]}" ;;
     start)
+        check_gpu_owners
         start_engine prefill
         start_engine decode
         if [[ "$replicated_decode" == 1 ]]; then start_engine decode-secondary; fi
         "${router[@]}"
         ;;
     resume)
+        check_gpu_owners
         docker start "$prefix-prefill"
         docker start "$prefix-decode"
         if [[ "$replicated_decode" == 1 ]]; then docker start "$prefix-decode-secondary"; fi
