@@ -34,6 +34,26 @@ def utc_ns(value):
 
 
 def locate(args, notes):
+    if args.finite:
+        result = args.evidence / "replay"
+        deployment = read_json(args.evidence / "deployment.json", notes)
+        coverage = read_json(result / "coverage.json", notes)
+        start, end, completed = None, None, 0
+        for record in json_lines(result / "formal/profile_export.jsonl", notes):
+            meta = record.get("metadata") or {}
+            if (meta.get("benchmark_phase") or meta.get("phase_kind")) != "profiling":
+                continue
+            t0, t1 = meta.get("request_start_ns"), meta.get("request_end_ns")
+            if type(t0) is int and type(t1) is int and 0 < t0 <= t1:
+                start = min(start, t0) if start is not None else t0
+                end = max(end, t1) if end is not None else t1
+                if not (record.get("error") or meta.get("was_cancelled") or meta.get("context_overflow_skip")):
+                    completed += 1
+        if start is None or end <= start:
+            raise ValueError(f"No usable finite replay request window in {result}")
+        row = {"point_dir": "finite", "status": coverage.get("status", "unknown"),
+               "completed_requests": completed, "artifact_dir": "formal"}
+        return result, row, deployment, (start, end, end)
     plan = read_json(args.evidence / "plan.json", notes)
     outcome = read_json(args.evidence / "outcome.json", notes)
     if args.result_dir:
@@ -166,7 +186,7 @@ def exact_clients(tool, pairs, raw, id_log, notes):
         meta = record.get("metadata") or {}
         metrics = record.get("metrics") or {}
         identifier = tool.canonical_id(meta.get("x_request_id"))
-        if (meta.get("benchmark_phase") != "profiling" or record.get("error")
+        if ((meta.get("benchmark_phase") or meta.get("phase_kind")) != "profiling" or record.get("error")
                 or meta.get("was_cancelled") or identifier not in interested):
             continue
         values = {key: meta[key] for key in REQUEST_FIELDS if key in meta}
@@ -283,6 +303,7 @@ def main():
     parser.add_argument("evidence", type=Path, help="selected timed attempt or historical attempt")
     parser.add_argument("--result-dir", type=Path, help="override Benchmark result path for copied evidence")
     parser.add_argument("--point", help="select one P03 point by its relative path when a manifest contains several")
+    parser.add_argument("--finite", action="store_true", help="use the finite replay's first and last request clocks")
     parser.add_argument("--logs-dir", type=Path, help="analyze supplied .log or .log.gz files without Docker access")
     parser.add_argument("--offline", action="store_true", help="do not call Docker; only use stored logs")
     parser.add_argument("--output-dir", type=Path, help="defaults to evidence directory")

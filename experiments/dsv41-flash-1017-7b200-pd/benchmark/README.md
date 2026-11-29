@@ -21,6 +21,8 @@ runner=experiments/dsv41-flash-1017-7b200-pd/benchmark/finite_replay.py
 
 `expected.json` 列出冻结后的原始根轨迹和转换后的请求身份。`coverage.json` 列出成功根、缺失请求、失败与取消、重复请求及意外记录，并和 AIPerf 的退出状态一起判定覆盖率。`formal/` 存放 AIPerf 原始逐请求与聚合指标，`aiperf.log` 存放运行日志。
 
+通过 `run-finite.sh` 调用时，从启动发流前持续保存 P/D 的 `ReqTimeStats`。回放结束后使用 SSE ID 和 bootstrap room 核对每条请求的阶段计时，并输出 `request-stages.json` 和压缩逐条记录。收集到截断的客户端导出时，覆盖审计保留完整可读行并标记这一轮未完整通过。
+
 分批时通过 `--roots-file` 指定各批互不重叠的根轨迹 ID，每行一个。全部批次完成后执行：
 
 ```bash

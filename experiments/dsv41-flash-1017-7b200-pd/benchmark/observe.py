@@ -3,6 +3,7 @@
 
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
 import gzip
 import json
 from pathlib import Path
@@ -75,12 +76,25 @@ def observe(destination, endpoints, interval, dcgm_interval, stop):
             stop.wait(max(0, interval - (time.monotonic() - tick)))
 
 
+def capture_request_lines(process, target):
+    count = 0
+    with process.stdout as stream, gzip.open(target, "wt", compresslevel=2, encoding="utf-8") as output:
+        for line in stream:
+            if "ReqTimeStats(" in line:
+                output.write(line)
+                count += 1
+                if count % 128 == 0:
+                    output.flush()
+    return count
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", required=True, type=Path)
     parser.add_argument("--interval", type=float, default=1)
     parser.add_argument("--dcgm-interval", type=float, default=5)
     parser.add_argument("--decode-secondary", action="store_true")
+    parser.add_argument("--worker-log-prefix", help="follow Prefill and Decode request-stage logs for a long run")
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     if args.interval <= 0 or args.dcgm_interval <= 0 or len(args.command) < 2 or args.command[0] != "--":
@@ -94,17 +108,43 @@ def main():
         endpoints["decode-secondary"] = "http://127.0.0.1:32305/metrics"
     collector = threading.Thread(target=observe, args=(args.evidence, endpoints, args.interval, args.dcgm_interval, stop))
     started = time.time_ns()
-    collector.start()
-    try:
-        with (args.evidence / "benchmark.log").open("w") as output:
-            child = subprocess.run(args.command[1:], stdout=output, stderr=subprocess.STDOUT,
-                                   stdin=subprocess.DEVNULL, check=False)
-    finally:
-        stop.set()
-        collector.join()
+    followers, worker_logs = {}, {}
+    with ThreadPoolExecutor(3) as pool:
+        if args.worker_log_prefix:
+            archive = args.evidence / "server-logs"
+            archive.mkdir()
+            since = datetime.fromtimestamp(started / 1e9, timezone.utc).isoformat()
+        collector.start()
+        try:
+            if args.worker_log_prefix:
+                for role in ("prefill", "decode", "decode-secondary"):
+                    if role not in endpoints:
+                        continue
+                    name = f"{args.worker_log_prefix}-{role}"
+                    path = archive / f"{role}.docker.log.gz"
+                    process = subprocess.Popen(["docker", "logs", "--timestamps", "--since", since, "--follow", name],
+                                               stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                               encoding="utf-8", errors="replace")
+                    followers[role] = (process, pool.submit(capture_request_lines, process, path))
+            with (args.evidence / "benchmark.log").open("w") as output:
+                child = subprocess.run(args.command[1:], stdout=output, stderr=subprocess.STDOUT,
+                                       stdin=subprocess.DEVNULL, check=False)
+        finally:
+            stop.set()
+            collector.join()
+            for role, (process, result) in followers.items():
+                exited_early = process.poll() is not None
+                if not exited_early:
+                    process.terminate()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.wait()
+                worker_logs[role] = {"rows": result.result(), "follower_exited_early": exited_early}
     status = {"start_ns": started, "end_ns": time.time_ns(), "exit_code": child.returncode,
               "command": args.command[1:], "sample_interval_seconds": args.interval,
-              "dcgm_interval_seconds": args.dcgm_interval, "endpoints": endpoints}
+              "dcgm_interval_seconds": args.dcgm_interval, "endpoints": endpoints, "worker_logs": worker_logs}
     status_path = args.evidence / "observer-status.json"
     status_path.write_text(json.dumps(status, indent=2) + "\n")
     print(status_path, flush=True)

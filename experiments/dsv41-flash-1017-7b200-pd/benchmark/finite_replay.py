@@ -11,6 +11,8 @@ import subprocess
 import sys
 from tempfile import TemporaryDirectory
 
+from summarize import json_lines
+
 
 PINNED_REVISION = "23f152f6f0f9399a85901b89a6458def0ef16729"
 PINNED_SHA256 = "29b6a19e751ff5230771519aab755f80a0f43a4ba9cf96b72d3a6a437ec99276"
@@ -41,33 +43,31 @@ def audit(path):
     succeeded = set()
     failures = []
     unexpected = []
+    notes = []
     instances = defaultdict(set)
     formal_path = path / "formal" / "profile_export.jsonl"
-    if formal_path.is_file():
-        with formal_path.open(encoding="utf-8") as records:
-            for line in records:
-                row = json.loads(line)
-                metadata = row["metadata"]
-                identity = metadata.get("conversation_id"), metadata.get("turn_index")
-                turn = expected.get(identity)
-                if turn is None or metadata.get("phase_kind") != "profiling":
-                    unexpected.append(list(identity))
-                    continue
-                root, _, _, source_kind, source_outer, source_inner = turn
-                source = (metadata.get("source_kind"), metadata.get("source_outer_idx"),
-                          metadata.get("source_inner_idx"))
-                if source != (source_kind, source_outer, source_inner) or metadata.get("source_trace_id") not in (root, None):
-                    unexpected.append(list(identity))
-                    continue
-                seen[identity] += 1
-                instances[root].add(metadata.get("root_correlation_id") or metadata.get("x_correlation_id"))
-                if (row.get("error") or metadata.get("was_cancelled") or metadata.get("context_overflow_skip")
-                        or metadata.get("request_start_ns") is None or metadata.get("request_end_ns") is None):
-                    failures.append({"request": turn, "cancelled": bool(metadata.get("was_cancelled")),
-                                     "context_overflow_skip": bool(metadata.get("context_overflow_skip")),
-                                     "error_type": (row.get("error") or {}).get("type")})
-                else:
-                    succeeded.add(identity)
+    for row in json_lines(formal_path, notes):
+        metadata = row.get("metadata") or {}
+        identity = metadata.get("conversation_id"), metadata.get("turn_index")
+        turn = expected.get(identity)
+        if turn is None or metadata.get("phase_kind") != "profiling":
+            unexpected.append(list(identity))
+            continue
+        root, _, _, source_kind, source_outer, source_inner = turn
+        source = (metadata.get("source_kind"), metadata.get("source_outer_idx"),
+                  metadata.get("source_inner_idx"))
+        if source != (source_kind, source_outer, source_inner) or metadata.get("source_trace_id") not in (root, None):
+            unexpected.append(list(identity))
+            continue
+        seen[identity] += 1
+        instances[root].add(metadata.get("root_correlation_id") or metadata.get("x_correlation_id"))
+        if (row.get("error") or metadata.get("was_cancelled") or metadata.get("context_overflow_skip")
+                or metadata.get("request_start_ns") is None or metadata.get("request_end_ns") is None):
+            failures.append({"request": turn, "cancelled": bool(metadata.get("was_cancelled")),
+                             "context_overflow_skip": bool(metadata.get("context_overflow_skip")),
+                             "error_type": (row.get("error") or {}).get("type")})
+        else:
+            succeeded.add(identity)
     missing = [turn for key, turn in expected.items() if not seen[key]]
     duplicates = [expected[key] for key, count in seen.items() if count > 1]
     incomplete = {turn[0] for key, turn in expected.items() if key not in succeeded or seen[key] != 1}
@@ -75,7 +75,7 @@ def audit(path):
                       if len(correlations) != 1 or None in correlations)
     incomplete.update(item["request"][0] for item in failures)
     return {
-        "status": "pass" if exit_code == 0 and not (incomplete or unexpected) else "incomplete",
+        "status": "pass" if exit_code == 0 and not (incomplete or unexpected or notes) else "incomplete",
         "aiperf_exit_code": exit_code,
         "dataset": plan["dataset"],
         "corpus_roots": plan["corpus_roots"],
@@ -89,6 +89,7 @@ def audit(path):
         "missing_requests": missing,
         "duplicate_requests": duplicates,
         "unexpected_records": unexpected,
+        "export_notes": list(dict.fromkeys(notes)),
     }
 
 
