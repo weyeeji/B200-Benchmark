@@ -1,0 +1,278 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>B200 推理 Profiling 实验手册</title>
+<style>
+:root{--ink:#123039;--muted:#47626b;--teal:#087484;--line:#c9d9dd;--paper:#f4f7f7;--white:#fff;--dark:#0d2a34;--orange:#975024;font-family:system-ui,"Microsoft YaHei UI",sans-serif;color:var(--ink);background:var(--paper);line-height:1.67}
+*{box-sizing:border-box}body{margin:0}.wrap{width:min(1060px,calc(100% - 40px));margin:auto}header{background:var(--dark);color:#edfafb;border-bottom:5px solid #27a6a6;padding:3.3rem 0 2.55rem}header a{color:#a7e9e5}header p{max-width:48rem;color:#cee6e9;margin-bottom:0}h1,h2,h3{line-height:1.18;letter-spacing:-.025em}h1{font-size:clamp(2.2rem,6.3vw,4.6rem);margin:.6rem 0 1rem}h2{font-size:clamp(1.55rem,4vw,2.25rem);margin:0 0 .8rem}h3{font-size:1.2rem;margin:1.45rem 0 .45rem}p,ul,ol{margin:.65rem 0 1rem}li+li{margin-top:.36rem}a{color:var(--teal);text-underline-offset:.21em}nav{display:flex;flex-wrap:wrap;gap:.35rem 1.15rem;padding:1rem 0;border-bottom:1px solid var(--line);font-weight:650}section{padding:2rem 0;border-bottom:1px solid var(--line);scroll-margin-top:.5rem}footer{padding:1.2rem 0 2.5rem}code{font-family:ui-monospace,Consolas,monospace;font-size:.91em;overflow-wrap:anywhere}pre{margin:.7rem 0;padding:1rem 1.1rem;overflow:auto;background:var(--dark);color:#ebf6fa;border-radius:7px;line-height:1.55;tab-size:4}pre code{overflow-wrap:normal}.table-wrap{overflow-x:auto}table{width:100%;border-collapse:collapse;text-align:left}th,td{padding:.6rem .62rem;vertical-align:top;min-width:7rem;border-bottom:1px solid var(--line)}th{background:#e7eff0;color:var(--ink)}.summary{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem;margin:1.2rem 0}.summary article,.calculator{background:var(--white);border:1px solid var(--line);border-radius:9px;padding:1rem 1.1rem}.summary h3{margin:0 0 .5rem}.summary p{margin:0}.note{background:#e7f2f2;border-left:4px solid var(--teal);padding:.68rem .9rem}.fine,figcaption{color:var(--muted);font-size:.91rem}.commands{margin:1rem 0}.commands button{margin-top:.1rem}button{background:#e9f2f3;color:var(--ink);border:1px solid #aac3c9;border-radius:5px;padding:.4rem .8rem;font:inherit;font-size:.91rem}button:hover{background:#dceced}.copy-status{font-size:.91rem;color:var(--muted);margin-left:.6rem}.calculator{margin:1rem 0}.calculator fieldset{border:0;padding:0;margin:0}.calculator legend{font-weight:700;padding:0;margin:.1rem 0 .6rem}.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:.6rem}.fields label{font-size:.92rem}.fields input{display:block;width:100%;margin-top:.25rem;font:inherit;color:var(--ink);border:1px solid #aac3c9;border-radius:5px;padding:.45rem .55rem}.result{margin:.8rem 0;font-variant-numeric:tabular-nums}.result strong{color:var(--teal)}figure{margin:.5rem 0 0}.roof{width:100%;height:270px;display:block}.roof text{font-size:12px;fill:var(--muted);font-family:inherit}.roof .grid{stroke:#d7e4e6;stroke-width:1}.roof .axis{stroke:#729197;stroke-width:1}.roof .ceiling{stroke:var(--teal);stroke-width:2.6}.roof .sample{fill:var(--orange);stroke:white;stroke-width:1.5}.roof .guide{stroke:var(--orange);stroke-dasharray:3 4}.legend{display:flex;flex-wrap:wrap;gap:.25rem 1.1rem}.legend b{font-weight:650}.legend .model{color:var(--teal)}.legend .measured{color:var(--orange)}details{margin:.8rem 0}summary{cursor:pointer;font-weight:650}.sources{display:flex;flex-wrap:wrap;gap:.35rem 1rem;margin:.55rem 0}.mono{font-variant-numeric:tabular-nums}@media(max-width:700px){.summary{grid-template-columns:1fr}}@media(max-width:420px){.wrap{width:calc(100% - 28px)}header{padding:2.1rem 0 1.7rem}section{padding:1.6rem 0}.calculator{padding:.75rem}.fields{grid-template-columns:repeat(2,minmax(0,1fr))}.roof{height:250px}}
+</style>
+</head>
+<body>
+<header><div class="wrap">
+  <a href="index.html">← 逐卡显存与通信回放</a>
+  <h1>B200 推理 Profiling</h1>
+  <p>跟着一条慢请求定位瓶颈，再用最小实验验证算力、HBM 和 NVLink 离本机的可持续上限有多远。适用于 gxeng 的 DeepSeek SGLang 和 GLM vLLM。</p>
+</div></header>
+<main class="wrap">
+<nav aria-label="目录"><a href="#choose">选工具</a><a href="#baseline">接通基线</a><a href="#systems">Nsight Systems</a><a href="#compute">Nsight Compute</a><a href="#roofline">算硬件上限</a><a href="#cases">两款模型实战</a><a href="#retest">单卡实验与复测</a></nav>
+
+<section id="choose">
+  <h2>先找出时间去哪了</h2>
+  <div class="summary">
+    <article><h3>持续采样 · AIPerf + DCGM</h3><p>哪张卡、哪个阶段先变慢？把 TTFT、TPOT、输出 TPM 与 P/D 队列、批大小、KV 水位、Graph 命中和 GPU 采样对齐。</p></article>
+    <article><h3>短时间轴 · Nsight Systems</h3><p>在数秒或数步内看 CPU 发射、CUDA streams、kernel、Graph、同步与通信重叠。Native PyTorch Profiler 也能拿到架构相关的 CPU/CUDA 短 trace。</p></article>
+    <article><h3>单 kernel · Nsight Compute</h3><p>对已经选中的 kernel 采硬件计数。看执行管线、HBM 读写、缓存、warp stall 和 roofline，缩小到固定尺寸与单个 launch。</p></article>
+  </div>
+  <p><strong>GPU-Util 98% 的含义</strong>是采样期间 GPU 大部分时间有 kernel 在运行。它可以同时出现于算力很忙、kernel 等内存、collective 等其他 rank 等情形。达到硬件上限需要瓶颈位于关键路径、接近同口径的本机参考，并且有单变量复测支持。</p>
+  <p class="sources"><a href="https://docs.nvidia.com/deploy/nvidia-smi/index.html">nvidia-smi 利用率定义</a><a href="https://docs.nvidia.com/datacenter/dcgm/latest/learn/modules/profiling.html">DCGM profiling 字段</a><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/">Nsight Compute 指南</a></p>
+</section>
+
+<section id="baseline">
+  <h2>先用轻量指标缩小嫌疑</h2>
+  <p>从一组可重复的负载入手。P01 用 8,192 入 / 1,024 出，P02 用 1,024 入 / 4,096 出，AgentX 用固定根轨迹、种子、并发和缓存策略。扫描并发时保留每档的输出 TPM、TTFT / TPOT P50 和 P99、失败率、发流与排空时间。正式数据以客户端收到并完成的输出 token 为准。</p>
+  <div class="commands"><pre><code>ssh cqzs
+cd /home/user/Benchmark
+nvidia-smi topo -m
+nvidia-smi --query-gpu=index,uuid,utilization.gpu,utilization.memory,clocks.sm,clocks.mem,power.draw,power.limit,temperature.gpu --format=csv
+nvidia-smi nvlink -gt d
+dcgm_endpoint=$(docker port dcgm-exporter 9400/tcp | head -n 1)
+curl -fsS "http://$dcgm_endpoint/metrics" | grep '^DCGM_FI_PROF_' | cut -d '{' -f1 | sort -u</code></pre></div>
+  <p>已有 <code>samples.jsonl.gz</code> 保存 GPU、P/D 队列和连接器指标。DCGM 能区分 SM active（1002）、Tensor active（1004）、DRAM interface active（1005）与 NVLink Tx/Rx（1011/1012）。前三项是活动比率。gxeng 当前 exporter 可直接读到 Tensor 和 DRAM 活动。要量收发方向，可以用 <code>nvidia-smi nvlink -gt d</code> 的累计 KiB，前后差乘 1,024 后再除以窗长。设备发出和对端收到是同一笔流量，方向分开比较。</p>
+  <p>客户端记 SSE response ID 和 TTFT，Decode 记本地 ID 与接收 KV 的 ID，Prefill 通过同一 bootstrap room 或连接器标识联接。两侧用同一主机时间基准，另记时间单位和采样窗。找一个 P99 请求和一个中位数请求依序对比入口、P 排队与 forward、KV 完成、D ready 排队与首步、SSE 出包。重叠区间取时间轴上的并集，分位数也不能相加。</p>
+  <p class="note">长跑期间可以查询已采集的只读数据。短 trace 实验另开窗口，先用同一负载无 profiler 跑一遍，再对同一角色与形状采样并记录开销。gxeng 曾因四个 Decode rank 同时导出 trace 造成约四分钟服务扰动。</p>
+</section>
+
+<section id="systems">
+  <h2>用 Nsight Systems 看 GPU 在等什么</h2>
+  <p>第一遍只开 CUDA 和 NVTX，关闭 CPU sampling 与 context-switch tracing，把采集范围控制在隔离负载。先看 Graph 整体和空档，再在必要时用 <code>--cuda-graph-trace=node</code> 抓更短一段。Graph replay 出现在 API 行与 GPU 行，按引擎日志核对命中和回退。图级时间轴足以定位气泡时，保留较轻的图级采样。</p>
+  <div class="commands"><pre><code># 先按单卡实验指南定义 run_lab 并编译小程序。
+run_lab nsys profile --trace=cuda,nvtx --sample=none --cpuctxsw=none \
+  --capture-range=cudaProfilerApi --capture-range-end=stop \
+  --cuda-graph-trace=graph -o /out/b200-systems /out/profiling_smoke --iterations 10 --capture
+run_lab nsys stats --report cuda_gpu_kern_sum,cuda_gpu_mem_time_sum,cuda_api_sum \
+  /out/b200-systems.nsys-rep
+run_lab nsys stats --report cuda_gpu_trace /out/b200-systems.nsys-rep</code></pre></div>
+  <ol>
+    <li>在 GUI 展开目标 GPU 的 CUDA 硬件行、streams 和对应 CPU 线程。定位正在拖慢的那一批 Decode step 或 Prefill chunk。</li>
+    <li>先看空档前最后一个 CUDA 事件以及空档后的第一个发射。全卡同时空档查调度、同步或等待请求。某个 rank 晚进 collective 时，从最晚的 rank 向前追。</li>
+    <li>将长 kernel 名按类别读，例如 GEMM、Attention、NCCL、拷贝。统计表的 <em>Total Time</em> 是事件求和。重叠时用各 stream 的区间并集和串行依赖判断壁钟贡献。</li>
+    <li>打开 `.nsys-rep` 时使用兼容的 GUI。也可以在服务器先通过 <code>nsys stats</code> 读 CSV 或时间摘要。PyTorch 的 <code>*.trace.json.gz</code> 可在 Perfetto 中本地打开。</li>
+  </ol>
+  <p class="sources"><a href="https://docs.nvidia.com/nsight-systems/UserGuide/index.html">Nsight Systems CLI、Graph 与报告</a><a href="https://ui.perfetto.dev/">Perfetto UI</a></p>
+</section>
+
+<section id="compute">
+  <h2>用 Nsight Compute 判断一个 kernel 卡在哪</h2>
+  <p>从 Systems 找主导 kernel，记录实际 GPU、grid、block、头数、消息或矩阵 shape、精度和冷暖状态。在隔离 GPU 上重放同形状。先按名称筛一个 launch，观察 <code>SpeedOfLight</code>、<code>MemoryWorkloadAnalysis</code>，需要时再补 <code>WarpStateStats</code>、<code>SchedulerStats</code> 或 roofline。先用 <code>--list-sections</code> 确认当前安装提供哪些 section。</p>
+  <div class="commands"><pre><code>run_lab ncu --list-sections
+run_lab ncu --query-metrics-mode suffix --chips gb100 \
+  --metrics sm__throughput,dram__throughput,dram__bytes_read,dram__bytes_write
+run_lab ncu --profile-from-start off --clock-control none \
+  --kernel-name cq_copy_u128 --launch-count 1 \
+  --section SpeedOfLight --section MemoryWorkloadAnalysis -o /out/b200-copy \
+  /out/profiling_smoke --workload copy --iterations 1 --capture
+run_lab ncu --import /out/b200-copy.ncu-rep --page details</code></pre></div>
+  <p><code>gpu__time_duration.sum</code> 取 kernel 时长。用可用的 <code>dram__bytes_read.sum</code> 和 <code>dram__bytes_write.sum</code> 算实际 DRAM 带宽。<code>sm__throughput.avg.pct_of_peak_sustained_elapsed</code> 和 <code>dram__throughput.avg.pct_of_peak_sustained_elapsed</code> 是工具硬件计数相对峰值，各自单读。Tensor 指令、执行管线或 TMA/内存访问指标按 Blackwell 的实际 section 和 metric 查询。</p>
+  <p>NCU 可能串行化 kernel、回放多次、刷新缓存或控制时钟。比较冷、热时把 replay、cache-control 和 clock-control 写进记录。依赖 collective 的多 rank kernel 可能被单 rank replay 卡住，先选无需跨 rank 的 compute kernel。常见的 <code>ERR_NVGPUCTRPERM</code> 指向硬件计数权限，Systems 时间轴和已有 DCGM 数据仍可用。</p>
+  <p class="sources"><a href="https://docs.nvidia.com/nsight-compute/NsightComputeCli/index.html">NCU CLI 参数与 kernel 筛选</a><a href="https://docs.nvidia.com/nsight-compute/ProfilingGuide/index.html">Replay、计时和 Roofline 指南</a><a href="https://developer.nvidia.com/nvidia-development-tools-solutions-err-nvgpuctrperm-permission-issue-performance-counters">NVIDIA 计数器权限说明</a></p>
+</section>
+
+<section id="roofline">
+  <h2>把硬件利用率换算成同口径的数</h2>
+  <p>算术强度 <code>I = FLOP ÷ DRAM 字节</code>。在同一个 kernel 窗内，实际算力 <code>P = FLOP ÷ 秒</code>，实际 HBM 带宽 <code>B = DRAM 字节 ÷ 秒</code>。Roofline 的理论上限是 <code>min(同精度算力峰值, I × HBM 峰值带宽)</code>。GEMM 的有用工作量通常按 <code>2 × M × N × K</code>，有 fused 部分、padding 或 MoE 路由时需声明 FLOP 是有用量还是实际执行量。</p>
+  <p>B200 的 HBM 规格上限为约 <strong>8 TB/s 每卡</strong>。NVLink 为 <strong>1.8 TB/s 每卡双向合计</strong>，对称时单向规格约 900 GB/s。两者分别对应本地显存访问和 GPU 间通信。NVIDIA 给出的八卡 BF16 36 PFLOP/s 是含稀疏性规格，按 8 卡和常规 2:4 两倍倍率折算，密集 BF16 约 2.25 PFLOP/s 每卡，作为名义参照。FP8 / FP4、dense / sparse 不同口径要替换分母。</p>
+  <div class="calculator">
+    <form id="roof-form">
+      <fieldset><legend>代入同一个 kernel 的五个数</legend><div class="fields">
+        <label>工作量（GFLOP）<input id="ops" type="number" min="0.000001" max="1000000000000" step="any" value="1000" required></label>
+        <label>DRAM 读加写（GB）<input id="bytes" type="number" min="0.000001" max="1000000000000" step="any" value="10" required></label>
+        <label>kernel 时长（ms）<input id="ms" type="number" min="0.0001" max="1000000000000" step="any" value="2" required></label>
+        <label>参考算力（TFLOP/s）<input id="peak" type="number" min="0.001" max="1000000000000" step="any" value="2250" required></label>
+        <label>参考 HBM（TB/s）<input id="hbm" type="number" min="0.001" max="1000000000000" step="any" value="8" required></label>
+      </div></fieldset>
+    </form>
+    <p class="fine">初始 kernel 数字为教学例子。参考值可换成本机同精度、大矩阵和大数组测到的可持续峰值。使用十进制单位。</p>
+    <div class="result" id="roof-result" role="status" aria-live="polite"></div>
+    <figure>
+      <svg class="roof" id="roof-chart" role="img" aria-label="Roofline 双对数图，斜线表示 HBM 带宽斜率，水平线表示计算峰值，圆点表示代入的 kernel"></svg>
+      <figcaption class="legend"><b class="model">实线 · 参考上限</b><b class="measured">圆点 · 代入的 kernel</b><span>左侧斜率对应 HBM，右侧平台对应算力</span></figcaption>
+    </figure>
+  </div>
+  <div class="table-wrap"><table>
+    <thead><tr><th scope="col">怀疑的上限</th><th scope="col">证据要一起出现</th><th scope="col">验证手段</th></tr></thead>
+    <tbody>
+    <tr><td>Tensor 算力</td><td>长 GEMM 在关键路径，工作点接近同精度算力屋顶，伙伴 rank 也在工作。</td><td>以同精度大 GEMM 测参考，再用近似实际 shape 重测。改变 batch 或 tile，检查延迟变化是否随计算量。</td></tr>
+    <tr><td>HBM 带宽</td><td>关键 kernel 靠近斜屋顶，实际 DRAM 读写速率接近本机顺序访存参考。</td><td>大缓冲区超过 L2，算 read + write。改 KV dtype 或减少需读的块，在等工作量下看 TPOT。</td></tr>
+    <tr><td>NVLink / 集合通信</td><td>不可重叠的通信位于关键路径，最忙 rank、最忙方向的有效字节率也高。</td><td>用同 GPU 集、rank 数、dtype 和消息尺寸跑 NCCL Tests 或对应连接器，分别比较小时延区和大消息区。区分 rank 晚到和真正链路饱和。</td></tr>
+    <tr><td>发射、等待、调度或负载失衡</td><td>墙钟大量消耗在空档、队列或等待，单 kernel 的 roofline 可能也很高。</td><td>检查 Graph 回退、CPU launch 延迟、P/D 队列、活跃批大小和专家热点。改一个调度参数再对齐同阶段。</td></tr>
+    </tbody>
+  </table></div>
+  <p>例如 TP4 AllReduce，NCCL Tests 中 <code>busbw = algbw × 2 × (4−1)/4 = 1.5 × algbw</code>。报告里的业务消息若约 8–10 MiB，可在隔离四卡上同时采 1 MiB 到 64 MiB 的延迟和带宽曲线。P/D 的连接器另测。NCCL 总时间、连接器端到端等待、设备 NVLink 的 Tx/Rx 需要各自归因。</p>
+  <div class="commands"><pre><code># 只在四张实验卡都空闲时运行。NCCL_GPUS 为四个逗号分隔的 GPU UUID。
+# NCCL_TESTS 指向使用本次 NCCL 版本编译的 NCCL Tests 目录。
+CUDA_VISIBLE_DEVICES="$NCCL_GPUS" "$NCCL_TESTS/build/all_reduce_perf" \
+  -b 1M -e 64M -f 2 -g 4 -w 5 -n 20 -d half</code></pre></div>
+  <p>用这个曲线回答“这次 AllReduce 已接近本机上限吗”。EP 要另用 <code>alltoall_perf</code> 或后端自己的同形状基准，考虑专家偏斜、padding 和路由精度。NVLink 参考也不能当成跨 NUMA 的主机拷贝、跨节点 RDMA 或本地 NVMe 带宽。</p>
+  <p class="sources"><a href="https://docs.nvidia.com/enterprise-reference-architectures/hgx-ai-factory-h100-h200-b200/latest/components.html">NVIDIA HGX B200 HBM 与 NVLink 规格</a><a href="https://images.nvidia.com/aem-dam/Solutions/documents/HGX-B200-PCF-Summary.pdf">HGX B200 稀疏计算规格</a><a href="https://github.com/NVIDIA/nccl-tests/blob/master/doc/PERFORMANCE.md">NCCL Tests 带宽定义</a></p>
+</section>
+
+<section id="cases">
+  <h2>用现有 DeepSeek 和 GLM 证据练习判读</h2>
+  <div class="table-wrap"><table class="mono">
+    <thead><tr><th scope="col">Decode 侧</th><th scope="col">每卡 GPU-Util</th><th scope="col">平均 Tensor / DRAM 活动</th><th scope="col">判读</th></tr></thead>
+    <tbody>
+      <tr><td>DeepSeek 3P + 两组 2D，AgentX C80，60 分钟</td><td>均值 96.3–96.5%</td><td>8.6–9.0% / 41.0–41.9%</td><td>Decode 持续有 kernel。需要定位实际短批、活跃专家的 GEMM、注意力或 MoE collective 关键时间段，才能区分内存、计算、通信和等待。</td></tr>
+      <tr><td>GLM TP2 P + TP4 D，AgentX C8，15 分钟</td><td>均值 75.4–80.6%，各卡中位数 100%</td><td>1.45–1.46% / 15.31–15.41%</td><td>D 运行请求均值 1.45、采样最大 6。可以用定长 P02 扫批大小，核对 KDA / MLA kernel、TP 通信和 Graph 回退。</td></tr>
+    </tbody>
+  </table></div>
+  <p class="fine">DCGM 每 5 秒采样，DeepSeek 正式窗口 720 组，GLM 180 组。GLM 的运行请求数来自 900 个 1 秒样本。活动比率无法直接换算为 TFLOP/s 或 TB/s，也无法排除单个 kernel 或单个链路短时到顶。</p>
+  <h3>DeepSeek · 先验证 Prefill 长尾，再拆 Decode 热点</h3>
+  <p>同为 C68，六卡 2P+4D 到七卡 3P+两组 2D，P 排队 P99 从 <strong>18.74 s 降到 0.96 s</strong>，TTFT P99 从 <strong>21.31 s 降到 3.41 s</strong>，D ready 排队两档均约 1.7 ms。这个对照定位了六卡点的首包问题，两档也改变了 Decode 拓扑。七卡 C80 的 60 分钟里，14,606 条请求全部阶段对齐，P 排队 P99 595.61 ms，D ready 排队 P99 2.41 ms。</p>
+  <p>用既有四卡 12 步 Prefill 暖机 trace 练习读 kernel 表。TP0 在 2.50 s 的区间里有 97.77% GPU 活动并集。融合 Attention、混合 FP8/FP4 BMM、BF16 NCCL AllReduce 的累计 kernel 时长分别为 320.92、279.60、257.48 ms。先看它们能否重叠、最慢 rank 是否晚到，再按主导 kernel 采 Roofline。DeepSeek 的路由专家小批要区分不同专家的实际 shape，压缩 KV、SWA 和 Engram 访存另看相应的数据路径。</p>
+  <p>L3 文件缓存实验同时对比引擎有效 storage hit 与 NVMe 块读，查等待区间是否缩短。OS 页缓存命中也能让文件读取返回。测试冷读时确认块设备真的读盘，<code>dm</code> 层与所属 NVMe 的同批 I/O 分开读取，避免重复计数。快慢请求还要看 P 分块和 D 何时等到 KV。</p>
+  <h3>GLM · 用冷、热前缀和固定输出拆 P/D</h3>
+  <p>32K 成对样本中，复访令 P 引擎区间从 <strong>930 降到 118 ms</strong>，D 的 KV 在途从 <strong>1,551 降到 401 ms</strong>，TTFT 从 <strong>2.508 降到 0.542 s</strong>。这是两个请求，重叠阶段按时间线解释。对 NIXL 同时看完成次数、实际字节和最忙链路。再固定 4,096 个输出 token，比较启用 MTP 前后实际接受长度、target verify 耗时、draft 开销与每步产出的 token，P99 TPOT 保留用户实际感知的口径。</p>
+  <p class="sources"><a href="index.html#observations">逐请求与 NVLink 对照</a><a href="evidence/deepseek-link-repeat.json">DeepSeek 精确对账样本</a><a href="evidence/glm-link-probe.json">GLM NIXL 采样</a></p>
+  <details><summary>隔离服务的原生 profiling 接口</summary>
+    <h3>DeepSeek SGLang，以及用 SGLang 的 GLM</h3>
+    <p>在诊断部署确认所选 worker 地址，把 <code>PROFILE_WORKER</code> 设为该 worker 的完整 URL。报告目录必须位于该 worker 已挂载的路径。如管理接口启用鉴权，使用已有 admin bearer。抓一个角色、12 步，继续通过所属网关施加同样请求。等输出结束再进入正式 benchmark，避免导出占住 worker。</p>
+    <div class="commands"><pre><code>curl -fsS -X POST "$PROFILE_WORKER/start_profile" \
+  -H 'Content-Type: application/json' \
+  -d '{"output_dir":"/root/.cache/sglang/profiling-lab","num_steps":12,"activities":["CPU","GPU"],"with_stack":false,"record_shapes":false,"merge_profiles":false}'</code></pre></div>
+    <p>对照现成脚本是 <code>experiments/dsv41-flash-1017-7b200-pd/benchmark/trace.py</code>，<code>summarize</code> 可只读解析已有 trace。需要从 nsys 采集时，隔离 worker 由 nsys 启动，带 <code>--capture-range=cudaProfilerApi --capture-range-end=stop</code>，再向同一 worker 的 start 接口发送 <code>{"num_steps":8,"activities":["CUDA_PROFILER"]}</code>。保留业务的 Graph 设置。</p>
+    <h3>GLM vLLM 0.34.0 的 NIXL P/D</h3>
+    <p>单独的诊断部署先绑定可写目录到 <code>/profile</code>，再给目标 worker 添加下方启动参数。现有 Prefill 按原设置保持 eager，Decode 保持 <code>FULL_DECODE_ONLY</code>。在目标 worker start，经诊断网关发送少量定长请求，结束后 stop。两次调用之间才是采集阶段。</p>
+    <div class="commands"><pre><code># 附加到目标 worker 的启动参数
+--profiler-config '{"profiler":"torch","torch_profiler_dir":"/profile","ignore_frontend":true,"torch_profiler_with_stack":false,"torch_profiler_record_shapes":false}'</code></pre></div>
+    <div class="commands"><pre><code>curl -fsS -X POST "$PROFILE_WORKER/start_profile" \
+  -H 'Content-Type: application/json' \
+  -d '{"profile_prefix":"glm-worker","delay_iterations":0,"max_iterations":8}'
+# 此时从诊断网关发送几条定长请求，等请求完成。
+curl -fsS -X POST "$PROFILE_WORKER/stop_profile"</code></pre></div>
+    <p>vLLM 镜像有 CUPTI。要用 Nsight CLI，可用装有工具的同版本诊断镜像，给引擎配置 <code>{"profiler":"cuda"}</code> 并让 nsys 包住实际 engine 进程树。P/D 调度的补充采样入口在 <code>experiments/glm-53-flash-7b200/benchmark/pd_trace.py</code>，可以连上请求 ID 和 phase 时间戳。</p>
+    <p class="sources"><a href="https://docs.sglang.io/docs/developer_guide/benchmark_and_profiling">SGLang 原生 profiling</a><a href="https://docs.vllm.ai/en/v0.34.0/contributing/profiling/">vLLM 0.34.0 profiling</a><a href="https://github.com/vllm-project/vllm/blob/v0.34.0/rust/src/server/src/routes/profile.rs">vLLM Rust 前端路由</a></p>
+  </details>
+</section>
+
+<section id="retest">
+  <h2>隔离实验和复测</h2>
+  <p>从单卡的 BF16 cuBLAS GEMM 和流式拷贝开始。程序打印 CUDA Event 基线，Nsight Systems 可以显示两段 NVTX 区域，Nsight Compute 可捕获指定拷贝和 GEMM。选空闲 GPU UUID；AgentX 占卡时可以直接用本页的已采案例练习。</p>
+  <p><a href="benchmark/profiling_smoke.md">单卡实验完整命令</a> · <a href="benchmark/profiling_smoke.cu">CUDA 实验源码</a></p>
+  <p>2026-11-30 在 gxeng 核实，主机 PATH 无 Nsight CLI。DeepSeek 固定镜像内是 <code>nsys 2026.4.1.191</code>、<code>ncu 2025.3.1.0</code> 与 <code>nvcc 13.0.88</code>。在无 GPU 容器完成了 sm_100 编译和命令选项核对。实卡执行和 NCU 硬件计数权限待空闲的隔离环境验证。</p>
+  <ol>
+    <li>保存布局、镜像、驱动、GPU UUID、功耗限制、时钟、进程版本、输入输出分布、缓存状态、CUDA Graph 状态和 DSpark / MTP 设置。DeepSeek P03 固定模拟平均接受长度 3.5，实测接受长度另记。</li>
+    <li>同一并发下先采无 profiler 基线，再抓一个短窗口。记录 profiler 的角色和 rank、选定的 kernel、时钟、replay 模式、开销与丢样。原始 trace 随 run ID 留在 gxeng。</li>
+    <li>给结论写出证据链，比如“C68 时慢请求在 P 队列耗时，D ready 队列仍低。增加 P 容量后，同 C68 的 TTFT P99 明显下降”。同时列出还欠哪个反证或计数。</li>
+    <li>调优后用同样发流规则、种子、SLA、时间窗与排空重测，记录输出 TPM、TTFT / TPOT 尾部、成功率和瓶颈是否转移。当继续加并发只抬高尾延迟时，记录该工作负载的可用服务上限。</li>
+  </ol>
+</section>
+<footer><a href="index.html">回到逐卡显存与通信回放</a></footer>
+</main>
+
+<script>
+const roofForm = document.getElementById('roof-form');
+const chart = document.getElementById('roof-chart');
+const result = document.getElementById('roof-result');
+const number = new Intl.NumberFormat('en-US', {maximumFractionDigits: 2});
+const axisNumber = new Intl.NumberFormat('en-US', {notation: 'compact', maximumFractionDigits: 1});
+const format = value => value > 0 && value < .01 ? value.toExponential(2) : number.format(value);
+const ns = 'http://www.w3.org/2000/svg';
+
+function mark(kind, attributes, label) {
+  const node = document.createElementNS(ns, kind);
+  for (const [key, value] of Object.entries(attributes)) node.setAttribute(key, value);
+  if (label) node.textContent = label;
+  chart.append(node);
+}
+
+function drawRoof() {
+  const fields = [...roofForm.querySelectorAll('input')];
+  const [ops, bytes, ms, peak, hbm] = fields.map(input => input.valueAsNumber);
+  chart.replaceChildren();
+  if (fields.some(field => !field.validity.valid)) {
+    result.textContent = '请在五项中输入允许范围内的正数。';
+    return;
+  }
+  const intensity = ops / bytes;
+  const actual = ops / ms;
+  const bandwidth = bytes / ms;
+  const knee = peak / hbm;
+  const ceiling = Math.min(peak, intensity * hbm);
+  if ([intensity, actual, bandwidth, knee, ceiling].some(value => !Number.isFinite(value) || value <= 0)) {
+    result.textContent = '数值超出计算范围。';
+    return;
+  }
+  const share = actual / ceiling * 100;
+  const bound = intensity < knee ? 'HBM 斜率' : '算力平台';
+  result.textContent = `实际 ${format(actual)} TFLOP/s，HBM ${format(bandwidth)} TB/s，算术强度 ${format(intensity)} FLOP/B。${bound}侧上限 ${format(ceiling)} TFLOP/s，达到参考上限的 ${format(share)}%。`;
+  if (share > 100) result.append(' 超过输入的参考值，请核对精度、计数范围、单位和时长。');
+
+  const w = Math.round(chart.clientWidth);
+  const h = Math.round(chart.clientHeight);
+  if (!w || !h) return;
+  chart.setAttribute('viewBox', `0 0 ${w} ${h}`);
+  const left = 53, right = w - 18, top = 27, bottom = h - 42;
+  const logMinX = Math.floor(Math.log10(Math.min(intensity, knee))) - 1;
+  const logMaxX = Math.ceil(Math.log10(Math.max(intensity, knee))) + 1;
+  const logMinY = Math.floor(Math.min(Math.log10(actual), Math.log10(hbm) + logMinX));
+  const logMaxY = Math.ceil(Math.log10(Math.max(actual, peak))) + .25;
+  const x = v => left + (Math.log10(v) - logMinX) / (logMaxX - logMinX) * (right - left);
+  const y = v => bottom - (Math.log10(v) - logMinY) / (logMaxY - logMinY) * (bottom - top);
+  const xStep = Math.max(1, Math.ceil((logMaxX - logMinX) / (w < 460 ? 3 : 6)));
+  const yStep = Math.max(1, Math.ceil((logMaxY - logMinY) / 4));
+  const axisLabel = value => value >= .01 && value < 1e12 ? axisNumber.format(value) : value.toExponential(0);
+  for (let power = logMinX; power <= logMaxX; power += xStep) {
+    const tick = 10 ** power;
+    const position = x(tick);
+    mark('line', {x1:position, y1:top, x2:position, y2:bottom, class:'grid'});
+    mark('text', {x:position, y:bottom + 16, 'text-anchor':'middle'}, axisLabel(tick));
+  }
+  for (let power = logMinY; power <= logMaxY; power += yStep) {
+    const tick = 10 ** power;
+    const position = y(tick);
+    mark('line', {x1:left, y1:position, x2:right, y2:position, class:'grid'});
+    mark('text', {x:left - 8, y:position + 4, 'text-anchor':'end'}, axisLabel(tick));
+  }
+  mark('path', {d:`M ${left} ${top} V ${bottom} H ${right}`, fill:'none', class:'axis'});
+  mark('text', {x:left, y:16}, '算力（TFLOP/s）');
+  mark('text', {x:(left + right) / 2, y:h - 4, 'text-anchor':'middle'}, '算术强度（FLOP/B）');
+  const floor = Math.max(10 ** logMinY, hbm * 10 ** logMinX);
+  mark('path', {d:`M ${left} ${y(floor)} L ${x(knee)} ${y(peak)} H ${right}`, fill:'none', class:'ceiling'});
+  mark('line', {x1:x(intensity), y1:y(actual), x2:x(intensity), y2:bottom, class:'guide'});
+  mark('circle', {cx:x(intensity), cy:y(actual), r:6, class:'sample'});
+}
+
+roofForm.addEventListener('input', drawRoof);
+roofForm.addEventListener('submit', event => event.preventDefault());
+new ResizeObserver(drawRoof).observe(chart);
+drawRoof();
+
+for (const block of document.querySelectorAll('.commands')) {
+  const button = document.createElement('button');
+  const status = document.createElement('span');
+  button.type = 'button';
+  button.textContent = '复制命令';
+  status.className = 'copy-status';
+  status.setAttribute('role', 'status');
+  button.addEventListener('click', async () => {
+    const code = block.querySelector('code');
+    try {
+      await navigator.clipboard.writeText(code.textContent);
+      status.textContent = '已复制';
+    } catch {
+      const selection = window.getSelection();
+      const range = document.createRange();
+      range.selectNodeContents(code);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      status.textContent = '已选中，按 Ctrl+C 复制';
+    }
+  });
+  block.append(button, status);
+}
+</script>
+</body>
+</html>
