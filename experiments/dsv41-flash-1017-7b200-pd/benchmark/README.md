@@ -55,6 +55,8 @@ benchmark/run-fixed.sh 2p4d 16
 
 `campaign.py` 用相同的 P03 指标比较六卡和七卡的 C64。七卡有达标点时补 C68，六卡有达标点时也补 C68，再用领先的布局测 C80。若新结果低于历史四卡 C68 的 189,210 TPM，则在同批实验中复测四卡。以已测且通过 SLA 的输出 TPM 选择长窗布局。
 
+七卡 `3p2x2d` 复用相同 Prefill，把 GPU 3–6 上的 Decode 从一组 attention DP4 / EP4 改为两组 attention DP2 / EP2。两档同用 attention TP1、DP-aware 网关、相同 Decode 总请求预算和路由策略。`--try-replicated-decode` 会将这组与原七卡同档对照。
+
 路由、P、D、第二个 D 的端口分别为 32300、32301、32302、32305。GPU/DCGM 与 P/D 队列使用同主机纳秒时戳采集。每个测点保存布局、启动参数、计时和原始采样。运行摘要在 `runs/<测点>/analysis.json`，阶段对齐在 `request-stages.json`，完整语料对账摘要在 `finite-summary.json`。
 
 不同发流窗口的分母需保留。主表使用 Benchmark 的首发至最后响应时间。按 5、15、30、60 分钟切取的请求群组另报时间窗与排空。正式性能跑和单独的预热 trace 分开记，原始 Docker 日志、Profiler trace、逐请求 JSONL 保存在远端。
@@ -77,7 +79,6 @@ DSV41_P_CACHE_CONTROL_TAG=l2-write-through benchmark/run-timed.sh "$shape" 64 90
 "$py" benchmark/l3_control.py "$shape" status --expect-backend file --prefetch-policy wait_complete
 benchmark/cache-lab.sh "$shape" l3
 "$py" benchmark/l3_control.py "$shape" flush
-"$py" benchmark/l3_control.py "$shape" detach
 "$py" benchmark/l3_control.py "$shape" attach --prefetch-policy timeout
 "$py" benchmark/l3_control.py "$shape" status --expect-backend file --prefetch-policy timeout
 DSV41_P_CACHE_CONTROL_TAG=l3-file-write-through benchmark/run-timed.sh "$shape" 64 900

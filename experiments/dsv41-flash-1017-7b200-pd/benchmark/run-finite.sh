@@ -14,7 +14,7 @@ cd "$directory"
 "$python" -c 'import json,sys,timed; print(json.dumps(timed.deployment(sys.argv[1]),indent=2))' "$shape" > "$evidence/deployment.json"
 observations=()
 metrics=(--metrics-url http://127.0.0.1:32301/metrics --metrics-url http://127.0.0.1:32302/metrics)
-if [[ "$shape" == 2p4d ]]; then
+if [[ "$shape" == 2p4d || "$shape" == 3p2x2d ]]; then
     observations+=(--decode-secondary)
     metrics+=(--metrics-url http://127.0.0.1:32305/metrics)
 fi

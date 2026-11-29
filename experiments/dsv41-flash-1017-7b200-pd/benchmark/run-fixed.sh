@@ -13,7 +13,7 @@ printf '%s\n' "$evidence"
 cd "$directory"
 "$python" -c 'from pathlib import Path; import sys,timed; metadata=timed.deployment(sys.argv[1]); output=Path(sys.argv[2]); timed.benchmark.write_json(output/"deployment.json", metadata); timed.benchmark.write_json(output/"benchmark-deployment.json", timed.project_deployment(metadata))' "$shape" "$evidence"
 observations=()
-if [[ "$shape" == 2p4d ]]; then observations+=(--decode-secondary); fi
+if [[ "$shape" == 2p4d || "$shape" == 3p2x2d ]]; then observations+=(--decode-secondary); fi
 exec "$python" "$directory/observe.py" --evidence "$evidence" "${observations[@]}" -- \
     "$python" -u /home/user/Benchmark/benchmark.py run --experiments P01 P02 \
     --concurrency "$concurrency" --url http://127.0.0.1:32300 \

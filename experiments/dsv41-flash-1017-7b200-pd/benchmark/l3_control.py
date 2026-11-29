@@ -56,7 +56,7 @@ def change(shape, action, policy="timeout", expected_backend=None):
             raise RuntimeError(f"expected {expected_backend} with write_through, observed {status}")
         if backend == "file" and status["hicache_storage_prefetch_policy"] != policy:
             raise RuntimeError(f"expected {policy} on the file backend, observed {status}")
-    if action in ("attach", "flush") and shape in ("3p4d", "4p2d"):
+    if action in ("attach", "flush") and shape in ("3p4d", "3p2x2d", "4p2d"):
         # Check every leader, including flush where the pinned frontend reports
         # the first DP reply rather than the merged result.
         engine = f"dsv41-agentx-{shape}-prefill"
@@ -68,7 +68,7 @@ def change(shape, action, policy="timeout", expected_backend=None):
                         else "Attached HiCache storage backend: file")
         ranks = {int(match[1]) for line in logs.splitlines() if confirmation in line
                  and (match := re.search(r"\bDP(\d+)\b", line))}
-        expected = set(range(3 if shape == "3p4d" else 4))
+        expected = set(range(4 if shape == "4p2d" else 3))
         if ranks != expected:
             raise RuntimeError(f"{action} confirmation is missing for Prefill DP ranks {sorted(expected - ranks)}")
         return json.dumps({"response": result, "verified_prefill_dp_ranks": sorted(ranks)})
@@ -77,7 +77,7 @@ def change(shape, action, policy="timeout", expected_backend=None):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("shape", choices=("2p4d", "3p4d", "4p2d", "2p2d"))
+    parser.add_argument("shape", choices=("2p4d", "3p4d", "3p2x2d", "4p2d", "2p2d"))
     parser.add_argument("action", choices=("attach", "detach", "flush", "status"))
     parser.add_argument("--prefetch-policy", choices=("timeout", "wait_complete"), default="timeout")
     parser.add_argument("--expect-backend", choices=("off", "file"))

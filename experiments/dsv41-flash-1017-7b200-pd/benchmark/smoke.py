@@ -30,7 +30,7 @@ def healthy(url):
 def wait_ready(shape, workers, timeout):
     prefix = f"dsv41-agentx-{shape}"
     containers = [f"{prefix}-{role}" for role in (*workers, "router")]
-    expected = {"3p4d": (3, 4), "4p2d": (4, 2)}.get(shape, (1, len(workers) - 1))
+    expected = {"3p4d": (3, 4), "3p2x2d": (3, 4), "4p2d": (4, 2)}.get(shape, (1, len(workers) - 1))
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         states = subprocess.check_output(
@@ -54,12 +54,12 @@ def wait_ready(shape, workers, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("shape", choices=("2p4d", "4p2d", "2p2d", "3p4d"))
+    parser.add_argument("shape", choices=("2p4d", "4p2d", "2p2d", "3p4d", "3p2x2d"))
     parser.add_argument("--timeout", type=int, default=2400)
     parser.add_argument("--long-lines", type=int, default=2600)
     args = parser.parse_args()
     workers = dict(WORKERS)
-    if args.shape == "2p4d":
+    if args.shape in ("2p4d", "3p2x2d"):
         workers["decode-secondary"] = "http://127.0.0.1:32305"
     wait_ready(args.shape, workers, args.timeout)
     spec = importlib.util.spec_from_file_location("prior_pd_smoke", OLD_SMOKE)
@@ -86,7 +86,7 @@ def main():
             print(json.dumps(smoke, indent=2))
             return
         time.sleep(3)
-        response = original.stream(f"registration-{attempt}", "Explain why the Moon has phases.", 8)
+        response = original.stream(f"registration-{attempt}", f"{attempt * 7951} plus seven equals what?", 8)
         probes.append({"usage": response["usage"], "ttft_seconds": response["ttft_seconds"]})
     raise RuntimeError(f"gateway did not route probes to every Decode replica: {generated}")
 

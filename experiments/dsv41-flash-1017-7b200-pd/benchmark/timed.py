@@ -20,6 +20,7 @@ MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 GPU_LAYOUTS = {
     "2p4d": {"prefill": [0, 1], "decode": [3, 4], "decode-secondary": [5, 6]},
     "3p4d": {"prefill": [0, 1, 2], "decode": [3, 4, 5, 6]},
+    "3p2x2d": {"prefill": [0, 1, 2], "decode": [3, 4], "decode-secondary": [5, 6]},
     "4p2d": {"prefill": [3, 4, 5, 6], "decode": [0, 1]},
     "2p2d": {"prefill": [3, 4], "decode": [5, 6]},
 }

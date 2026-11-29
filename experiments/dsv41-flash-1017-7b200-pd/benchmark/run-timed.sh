@@ -13,7 +13,7 @@ evidence="$experiment/runs/$stamp-$shape-C$concurrency-${duration}s"
 mkdir -p "$evidence"
 printf '%s\n' "$evidence"
 observations=()
-if [[ "$shape" == 2p4d ]]; then observations+=(--decode-secondary); fi
+if [[ "$shape" == 2p4d || "$shape" == 3p2x2d ]]; then observations+=(--decode-secondary); fi
 exec "$python" "$directory/observe.py" --evidence "$evidence" "${observations[@]}" -- \
     "$python" -u "$directory/timed.py" run --shape "$shape" --concurrency "$concurrency" \
     --duration "$duration" --evidence "$evidence"

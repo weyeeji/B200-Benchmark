@@ -24,11 +24,16 @@ l3_settings='{"file_storage_path":"/hicache-l3","max_size":"16Gi","min_free_spac
 
 case "$scenario" in
     2p4d) prefill_gpus=(0 1); decode_gpus=(3 4 5 6); prefill_numa=0; decode_numa=1 ;;
-    3p4d) prefill_gpus=(0 1 2); decode_gpus=(3 4 5 6); prefill_numa=0; decode_numa=1 ;;
+    3p4d|3p2x2d) prefill_gpus=(0 1 2); decode_gpus=(3 4 5 6); prefill_numa=0; decode_numa=1 ;;
     4p2d) prefill_gpus=(3 4 5 6); decode_gpus=(0 1); prefill_numa=1; decode_numa=0 ;;
     2p2d) prefill_gpus=(3 4); decode_gpus=(5 6); prefill_numa=1; decode_numa=1 ;;
     *) printf 'Unknown deployment: %s\n' "$scenario" >&2; exit 2 ;;
 esac
+
+replicated_decode=0
+attention_dp_enabled=0
+[[ "$scenario" != 2p4d && "$scenario" != 3p2x2d ]] || replicated_decode=1
+[[ "$scenario" == 2p4d || "$scenario" == 2p2d ]] || attention_dp_enabled=1
 
 case "$transport" in
     nvlink)
@@ -65,7 +70,7 @@ engine_command() {
         port=$prefill_port
         numa=$prefill_numa
         assigned=("${prefill_gpus[@]}")
-        if [[ "$scenario" == 3p4d ]]; then
+        if [[ "$scenario" == 3p4d || "$scenario" == 3p2x2d ]]; then
             # Large batched prefill needs a separate MoE workspace budget.
             fraction=${DSV41_P_FRACTION:-0.82}
         else
@@ -103,9 +108,13 @@ engine_command() {
         graph=${DSV41_D_GRAPH:-96}
         tails=0
         extra=(--decode-log-interval 20)
-        if [[ "$scenario" == 2p4d ]]; then
-            running=${DSV41_D_RUNNING:-96}
-            graph=${DSV41_D_GRAPH:-64}
+        if [[ "$replicated_decode" == 1 ]]; then
+            if [[ "$scenario" == 2p4d ]]; then
+                running=${DSV41_D_RUNNING:-96}
+                graph=${DSV41_D_GRAPH:-64}
+            else
+                running=${DSV41_D_RUNNING:-64}
+            fi
             if [[ "$name" == decode-secondary ]]; then
                 assigned=(5 6)
                 port=$secondary_port
@@ -115,17 +124,19 @@ engine_command() {
         fi
     fi
     expert_parallel=${#assigned[@]}
-    if [[ "$scenario" == 3p4d || "$scenario" == 4p2d ]]; then
+    if [[ "$attention_dp_enabled" == 1 ]]; then
         attention_dp=${#assigned[@]}
         extra+=(--attn-dp-size "$attention_dp" --enable-dp-lm-head)
         # The DP workers derive six ZMQ sockets from this explicit rendezvous.
         # The API ports are adjacent, so the default derived ranges overlap.
         if [[ "$role" == prefill ]]; then
             extra+=(--dist-init-addr 127.0.0.1:32710 --load-balance-method total_requests)
+        elif [[ "$name" == decode-secondary ]]; then
+            extra+=(--dist-init-addr 127.0.0.1:32750)
         else
             extra+=(--dist-init-addr 127.0.0.1:32730)
         fi
-        if [[ "$scenario" == 3p4d && "$role" == prefill ]]; then
+        if [[ "$role" == prefill && ( "$scenario" == 3p4d || "$scenario" == 3p2x2d ) ]]; then
             expert_parallel=1
         fi
         chunk=$((chunk * attention_dp))
@@ -134,7 +145,7 @@ engine_command() {
         0) cpus=0-71,144-215 ;;
         1) cpus=72-143,216-287 ;;
     esac
-    if [[ "$scenario" == 2p4d && "$role" == decode ]]; then
+    if [[ "$replicated_decode" == 1 && "$role" == decode ]]; then
         if [[ "$name" == decode-secondary ]]; then
             cpus=108-143,252-287
         else
@@ -194,10 +205,11 @@ engine_command() {
 
 decode_urls=(--decode "http://127.0.0.1:$decode_port")
 router_options=()
-if [[ "$scenario" == 2p4d ]]; then
-    decode_urls+=(--decode "http://127.0.0.1:$secondary_port" --decode-policy round_robin)
+if [[ "$replicated_decode" == 1 ]]; then
+    decode_urls+=(--decode "http://127.0.0.1:$secondary_port")
+    if [[ "$scenario" == 2p4d ]]; then decode_urls+=(--decode-policy round_robin); fi
 fi
-if [[ "$scenario" == 3p4d || "$scenario" == 4p2d ]]; then
+if [[ "$attention_dp_enabled" == 1 ]]; then
     router_options+=(--dp-aware)
 fi
 router=(
@@ -240,13 +252,13 @@ case "$action" in
     start)
         start_engine prefill
         start_engine decode
-        if [[ "$scenario" == 2p4d ]]; then start_engine decode-secondary; fi
+        if [[ "$replicated_decode" == 1 ]]; then start_engine decode-secondary; fi
         "${router[@]}"
         ;;
     resume)
         docker start "$prefix-prefill"
         docker start "$prefix-decode"
-        if [[ "$scenario" == 2p4d ]]; then docker start "$prefix-decode-secondary"; fi
+        if [[ "$replicated_decode" == 1 ]]; then docker start "$prefix-decode-secondary"; fi
         if docker inspect "$prefix-router" >/dev/null 2>&1; then
             docker rename "$prefix-router" "$prefix-router-previous-$(date -u +%Y%m%dT%H%M%SZ)"
         fi
@@ -261,7 +273,7 @@ case "$action" in
         ;;
     print)
         roles=(prefill decode)
-        if [[ "$scenario" == 2p4d ]]; then roles+=(decode-secondary); fi
+        if [[ "$replicated_decode" == 1 ]]; then roles+=(decode-secondary); fi
         for role in "${roles[@]}"; do
             engine_command "$role"
             printf '%q ' "${command[@]}"; printf '\n'

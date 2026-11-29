@@ -70,7 +70,8 @@ def summarize(evidence, shape, *, stages=True):
         if evidence is not None:
             record("运行没有正式结果", evidence.name)
         return []
-    run([PYTHON, HERE / "summarize.py", evidence], evidence / "summarize.log")
+    if not (evidence / "analysis.json").is_file():
+        run([PYTHON, HERE / "summarize.py", evidence], evidence / "summarize.log")
     for row in rows:
         record(f"{shape} {row['experiment']} C{row['concurrency']}", (
             f"{row['status']}，成功 {row['completed_requests']}，"
@@ -137,7 +138,7 @@ def timed(shape, concurrency, seconds, *, trace=False, cache="l2"):
         evidence = find_run(log)
         if trace and evidence is not None and process.poll() is None:
             roles = ["--role", "prefill", "--role", "decode"]
-            if shape == "2p4d":
+            if shape in ("2p4d", "3p2x2d"):
                 roles.extend(("--role", "decode-secondary"))
             command = [PYTHON, HERE / "trace.py", "capture", evidence, "--elapsed", "75", *roles]
             run(command, evidence / "trace-capture.log")
@@ -188,7 +189,7 @@ def switch(current, target, *, resume=False):
 
 def archive(shape, tag):
     stamp = datetime.now(BEIJING).strftime("%Y%m%dT%H%M%S")
-    roles = ("prefill", "decode", "decode-secondary", "router") if shape == "2p4d" else ("prefill", "decode", "router")
+    roles = ("prefill", "decode", "decode-secondary", "router") if shape in ("2p4d", "3p2x2d") else ("prefill", "decode", "router")
     mapping = {}
     for role in roles:
         name = f"dsv41-agentx-{shape}-{role}"
@@ -281,10 +282,10 @@ def compare_cache(shape, concurrency, original):
     if not cache_change(shape, "flush"):
         restore(shape, saved)
         return "l2"
-    detached = cache_change(shape, "detach")
     l3 = None
     if l3_verified:
-        if detached and cache_change(shape, "attach") and cache_change(shape, "status", backend="file"):
+        # A same-backend PUT changes only policies and preserves the seeded files.
+        if cache_change(shape, "attach") and cache_change(shape, "status", backend="file"):
             l3 = timed(shape, concurrency, 900, cache="l3-file-write-through")
         else:
             if deployment(shape, "stop"):
@@ -302,7 +303,7 @@ def compare_cache(shape, concurrency, original):
         if (prefer_l2_wt and cache_change(shape, "flush") and cache_change(shape, "detach")
                 and cache_change(shape, "status", backend="off")):
             return "l2-write-through"
-    elif prefer_l2_wt and detached and cache_change(shape, "status", backend="off"):
+    elif prefer_l2_wt and cache_change(shape, "detach") and cache_change(shape, "status", backend="off"):
         return "l2-write-through"
 
     restore(shape, saved)
@@ -316,9 +317,14 @@ def main():
     parser.add_argument("--resume-candidate", action="store_true")
     parser.add_argument("--candidate-log", type=Path, help="adopt an in-flight seven-card C64 run")
     parser.add_argument("--candidate-pid", type=int)
+    parser.add_argument("--candidate-c68-log", type=Path, help="adopt an in-flight seven-card C68 run")
+    parser.add_argument("--candidate-c68-pid", type=int)
+    parser.add_argument("--try-replicated-decode", action="store_true")
     args = parser.parse_args()
     if bool(args.candidate_log) != bool(args.candidate_pid):
         parser.error("--candidate-log and --candidate-pid are required together")
+    if bool(args.candidate_c68_log) != bool(args.candidate_c68_pid) or (args.candidate_c68_log and not args.candidate_log):
+        parser.error("adopting C68 requires both candidate logs and PIDs")
     first = wait_first(args.first_log, args.first_pid)
     first_rows = summarize(first, "2p4d")
     base = first_rows[0] if first_rows else None
@@ -344,10 +350,24 @@ def main():
             candidate = timed("3p4d", target, 900)
             if passing(candidate):
                 break
-    if passing(candidate):
+    if args.candidate_c68_log:
+        new_rows = summarize(wait_first(args.candidate_c68_log, args.candidate_c68_pid), "3p4d")
+        candidate = max((candidate, new_rows[0] if new_rows else None), key=score)
+    elif passing(candidate):
         candidate = max((candidate, timed("3p4d", 68, 900)), key=score)
 
-    if not switch("3p4d" if candidate_started else None, initial_shape, resume=True):
+    candidate_shape = "3p4d"
+    active_shape = "3p4d" if candidate_started else None
+    if args.try_replicated_decode and passing(candidate):
+        active_shape = "3p2x2d" if switch(active_shape, "3p2x2d") else None
+        if active_shape is not None:
+            split = timed(active_shape, 64, 900)
+            if passing(split):
+                split = max((split, timed(active_shape, 68, 900)), key=score)
+            if score(split) > score(candidate):
+                candidate_shape, candidate = active_shape, split
+
+    if not switch(active_shape, initial_shape, resume=True):
         raise RuntimeError(f"could not restore {initial_shape}")
     if passing(base):
         base = max((base, timed(initial_shape, 68, 900)), key=score)
@@ -359,8 +379,8 @@ def main():
 
     shape, baseline = initial_shape, base
     if passing(candidate) and score(candidate) >= score(base):
-        if switch(initial_shape, "3p4d", resume=True):
-            shape, baseline = "3p4d", candidate
+        if switch(initial_shape, candidate_shape, resume=True):
+            shape, baseline = candidate_shape, candidate
         elif not switch(None, initial_shape, resume=True):
             raise RuntimeError(f"could not restore {initial_shape} after the seven-card restart")
 
