@@ -2,7 +2,7 @@
 set -euo pipefail
 
 action=${1:?Use start, stop, or status}
-shape=${2:?Use pp7, tp4, tp4-mtp, pd6-l1, pd6-l3, or pd7-l1}
+shape=${2:?Use pp7, tp4, tp4-mtp, pd6-l1, pd6-l3, pd6-p4d2, or pd7-l1}
 root=$(cd -- "$(dirname -- "$0")/.." && pwd)
 prefix="cq-glm53-$shape"
 weights=/mnt/data/models/GLM-5.3-Flash-modelscope
@@ -13,7 +13,7 @@ model=GLM-5.3-Flash
 
 case "$shape" in
     pp7|tp4|tp4-mtp) roles=(engine) ;;
-    pd6-l1|pd6-l3|pd7-l1) roles=(router decode prefill) ;;
+    pd6-l1|pd6-l3|pd6-p4d2|pd7-l1) roles=(router decode prefill) ;;
     *) printf 'Unsupported shape: %s\n' "$shape" >&2; exit 2 ;;
 esac
 
@@ -131,8 +131,19 @@ fi
 p_devices='0,1'
 p_tp=2
 p_util=0.97
+d_devices='3,4,5,6'
+d_tp=4
+d_util=0.90
 d_sideport=32512
-if [[ "$shape" == pd7-l1 ]]; then
+if [[ "$shape" == pd6-p4d2 ]]; then
+    p_devices='3,4,5,6'
+    p_tp=4
+    d_devices='0,1'
+    d_tp=2
+    # The TP2 target weights use ~150.8 GiB per B200. Allow the normal KV
+    # sizing pass to account for Decode activation and graph memory.
+    d_util=0.97
+elif [[ "$shape" == pd7-l1 ]]; then
     p_devices='0,1,2'
     p_tp=1
     p_util=0.95
@@ -142,7 +153,7 @@ if [[ "$shape" == pd7-l1 ]]; then
         --enable-expert-parallel --moe-backend "${GLM_PREFILL_MOE_BACKEND:-auto}")
 fi
 start_worker prefill 32501 32511 "$p_devices" "$p_tp" "$p_util" 32 "$producer" "${p_extra[@]}"
-start_worker decode 32502 "$d_sideport" '3,4,5,6' 4 0.90 64 "$consumer" \
+start_worker decode 32502 "$d_sideport" "$d_devices" "$d_tp" "$d_util" 64 "$consumer" \
     --compilation-config '{"cudagraph_mode":"FULL_DECODE_ONLY"}' --max-cudagraph-capture-size 64
 "${dock[@]}" --name "$prefix-router" -e CUDA_VISIBLE_DEVICES= --entrypoint vllm-router "$router" \
     --vllm-pd-disaggregation --prefill http://127.0.0.1:32501 --decode http://127.0.0.1:32502 \

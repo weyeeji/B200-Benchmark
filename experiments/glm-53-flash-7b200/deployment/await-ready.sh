@@ -6,7 +6,7 @@ seconds=${2:-900}
 deadline=$((SECONDS + seconds))
 case "$shape" in
     pp7|tp4|tp4-mtp) roles=(engine) ;;
-    pd6-l1|pd6-l3|pd7-l1) roles=(prefill decode router) ;;
+    pd6-l1|pd6-l3|pd6-p4d2|pd7-l1) roles=(prefill decode router) ;;
     *) exit 2 ;;
 esac
 

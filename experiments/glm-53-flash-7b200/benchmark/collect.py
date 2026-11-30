@@ -33,7 +33,7 @@ def save_log(process, target):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--shape", choices=("pp7", "tp4", "tp4-mtp", "pd6-l1", "pd6-l3", "pd7-l1"), required=True)
+    parser.add_argument("--shape", choices=("pp7", "tp4", "tp4-mtp", "pd6-l1", "pd6-l3", "pd6-p4d2", "pd7-l1"), required=True)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
