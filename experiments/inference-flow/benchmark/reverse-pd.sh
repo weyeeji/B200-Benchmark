@@ -87,7 +87,12 @@ touch "$trace_dir/armed"
 if "$glm/benchmark/run.sh" pd6-p4d2 prefix --length 32768 --output-tokens 64 --nonce glm53-layer-reuse-v1 \
         > "$evidence/glm-prefix.log" 2>&1; then
     prefix_run=$(head -n 1 "$evidence/glm-prefix.log")
-    "$python" "$glm/benchmark/pd_trace_readout.py" "$trace_dir" "$prefix_run" \
+    readable_trace="$evidence/glm-prefix-readable"
+    (umask 077; mkdir "$readable_trace" || exit
+        for role in prefill decode; do
+            docker exec "cq-glm53-pd6-p4d2-$role" cat "/logs/cqtrace/$role.jsonl" \
+                > "$readable_trace/$role.jsonl" || exit
+        done) && "$python" "$glm/benchmark/pd_trace_readout.py" "$readable_trace" "$prefix_run" \
         --output "$evidence/glm-prefix-stages.json" || mark 'glm_prefix_stage_pairing_failed'
 else
     mark 'glm_prefix_probe_failed'
