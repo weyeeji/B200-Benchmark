@@ -1,5 +1,7 @@
 # CQ-B200 Benchmark
 
+历次测点、最高达标吞吐和硬件证据见 [Benchmark 性能总表](reports/benchmark-comparison/README.md)。
+
 在 gxeng 上通过 NVIDIA AIPerf 压测 DeepSeek-V4.1-Flash-1017 的 OpenAI 兼容流式 Chat Completions 服务。客户端通过 URL 接入已有部署。
 
 ## 测试方案
