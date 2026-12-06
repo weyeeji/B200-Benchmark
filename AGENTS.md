@@ -18,4 +18,4 @@
 
 - 正式轮启用轻量采样，部署清单绑定 P、D、Router、每个副本、rank、物理 GPU 与指标端点。逐卡记录利用率、显存、GPU 时钟、温度、功耗、DCGM 活跃和链路流量。P/D 侧分别采队列、活跃 batch、KV 水位、KV 拷贝/等待、错误和 CUDA Graph 命中或回退。保存时间戳、采样间隔、计划与成功样本数，空端点记缺测。SSD 或 RDMA 实验同时采对应物理设备的字节、队列、延迟与错误。
 - 用同一时间基准和请求 ID 对齐入口、P 排队/计算、KV 分配/传输、D 排队/计算和流式出包。记录 P/D 和客户端请求配对覆盖率。区分发流窗、排空窗及整窗。长尾报告给出出现频率、受影响请求、持续时长、对 SLA 和吞吐的影响。必要时另跑同配置同负载短 GPU trace，记录抽样条件、对照开销和待验证归因。
-- 原始数据、逐请求 JSONL、Prometheus/DCGM 样本、失败日志、配置机密和 trace 留在 gxeng。聚合和索引用 `.venv/bin/python -B reports/benchmark-comparison/build_report.py` 刷新。复核无效档、重复主键、导出的文件和暂存列表，再向当前开发分支提交表及所需代码。服务器访问 GitHub 失败时，用 Git bundle 经本机中转，核对目标分支和远端 SHA。按项目约定同步聚合交付和本文件到本地项目固定位置。
+- 原始数据、逐请求 JSONL、Prometheus/DCGM 样本、失败日志、配置机密和 trace 留在 gxeng。为新增或变更的部署在 `reports/benchmark-comparison/optimization-notes.csv` 按 `configuration_id` 填写本次调优。聚合和索引用 `.venv/bin/python -B reports/benchmark-comparison/build_report.py` 刷新。复核无效档、重复主键、导出的文件和暂存列表，再向当前开发分支提交表及所需代码。服务器访问 GitHub 失败时，用 Git bundle 经本机中转，核对目标分支和远端 SHA。按项目约定同步聚合交付和本文件到本地项目固定位置。

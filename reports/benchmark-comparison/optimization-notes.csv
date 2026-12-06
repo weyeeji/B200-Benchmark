@@ -1,0 +1,6 @@
+configuration_id,optimization_note
+7b37ad50d1f78391,Prefill 分块和 token 预算提至 16K，改用 HRRN，启用 HiCache L2，KV 走 Mooncake NVLink。
+8efbe486a80246ba,六卡布局基线。Prefill 用两卡，Decode 拆为两个两卡副本，使用 HiCache L2。
+baea04e5985351c7,六卡改为四卡 Prefill 和两卡 Decode，同时调整两侧并行方式。
+af6358260d0cde24,七卡缓存对照基线。三卡 Prefill 加两个两卡 Decode 副本，L2 用写通。
+0bc3298e9ca5fb80,沿用七卡布局与写通策略，在 L2 上加入 File L3，检查额外缓存层的收益。

@@ -449,7 +449,7 @@ def formal_rows():
             else:
                 raw_rows = []
             actual_keys = {r.get("point_dir") for r in raw_rows}
-            raw_rows.extend({"point_dir": key} for key in planned.keys() - actual_keys
+            raw_rows.extend({"point_dir": key} for key in sorted(planned.keys() - actual_keys, key=str)
                             if key and (not summary.is_file() or not raw_rows or None not in actual_keys))
             for raw in raw_rows or [{}]:
                 key = raw.get("point_dir")
@@ -657,6 +657,26 @@ def specialist_data():
     return metrics, inventory
 
 
+def optimization_notes():
+    path = Path(__file__).with_name("optimization-notes.csv")
+    with path.open(encoding="utf-8-sig", newline="") as file:
+        reader = csv.DictReader(file)
+        if reader.fieldnames != ["configuration_id", "optimization_note"]:
+            raise ValueError(f"Unexpected optimization notes columns: {path}")
+        notes = {}
+        for line, row in enumerate(reader, 2):
+            identifier = row["configuration_id"]
+            note = row["optimization_note"]
+            if None in row or not identifier or not re.fullmatch(r"[0-9a-f]{16}", identifier):
+                raise ValueError(f"Invalid configuration ID in {path.name}:{line}")
+            if identifier in notes:
+                raise ValueError(f"Duplicate configuration ID in {path.name}:{line}")
+            if not note or not public_label(note.strip()):
+                raise ValueError(f"Invalid public note in {path.name}:{line}")
+            notes[identifier] = note.strip()
+    return notes
+
+
 def rank(rows):
     groups = defaultdict(list)
     for row in rows:
@@ -742,13 +762,14 @@ def markdown(rows, points, specialists, hardware, inventory, published_through):
              "| [正式测点](measurements.csv) | 每档每次尝试的时间、状态、六项延迟、输入/输出 TPM、请求对账、实测接受长度 |",
              "| [阶段与硬件](hardware.csv) | 角色、卡号或 rank、采样窗、统计分位数、证据定位 |",
              "| [专项数据](specialists.csv) · [证据索引](evidence-index.csv) | SPEED-Bench、缓存、有限回放、诊断及历史归档 |",
+             "| [手填优化备注](optimization-notes.csv) | 用总表 CSV 的 configuration_id 填写本次改动，汇总时自动带入 |",
              "| [统计口径、复跑与历史对照](methodology.md) | 用相同协议测试一个新方案并更新总表 |", "",
              "## 最高达标输出 TPM", "",
              "以下列出有达标点的配置。协议指纹相同的行可核对基线后计算收益。"
              "同一模型的 900 秒和 3,600 秒发流分别展示。"
              "三轮确认取预登记三次均通过的 TPM 中位数，三轮状态详见 CSV。", "",
-             "| 模型 | 场景 | B200 | 方案 | 协议 | 达标 C | 最佳 C | 输出 TPM | TTFT P99 s | TPOT P99 ms | 三轮中位 TPM | 正式开始（北京） / Run ID |",
-             "| --- | --- | ---: | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
+             "| 模型 | 场景 | B200 | 方案 | 优化备注 | 协议 | 达标 C | 最佳 C | 输出 TPM | TTFT P99 s | TPOT P99 ms | 三轮中位 TPM | 正式开始（北京） / Run ID |",
+             "| --- | --- | ---: | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: | --- |"]
     by_key = {p["row_id"]: p for p in points}
     for r in rows:
         if not r["best_row"]:
@@ -756,7 +777,7 @@ def markdown(rows, points, specialists, hardware, inventory, published_through):
         p = by_key[r["best_row"]]
         lines.append("| " + " | ".join(map(md, (
             r["model"], r["load_mode"] if r["scenario"] == "P03" else r["scenario"], r["gpu_count"],
-            r["configuration"], r["protocol_id"][:8], r["qualified_c"], int(r["best_c"]),
+            r["configuration"], r["optimization_note"], r["protocol_id"][:8], r["qualified_c"], int(r["best_c"]),
             show(r["best_output_tpm"]), show(r["ttft_p99_ms"] / 1000, 2),
             show(r["tpot_p99_ms"], 2), show(r["confirmed_tpm"]),
             f"{p['start_cst'][:19].replace('T', ' ')} / `{p['run_id']}`"))) + " |")
@@ -784,6 +805,9 @@ def main():
     points, hardware = formal_rows()
     specialists, inventory = specialist_data()
     ranks = rank(points)
+    notes = optimization_notes()
+    for row in ranks:
+        row["optimization_note"] = notes.get(row["configuration_id"], "")
     keys = [p["row_id"] for p in points]
     if len(set(keys)) != len(keys):
         raise ValueError(f"Duplicate measurement IDs: {Counter(keys).most_common(3)}")
@@ -794,7 +818,7 @@ def main():
     output = args.output.resolve()
     output.mkdir(exist_ok=True, parents=True)
     files = {
-        "leaderboard.csv": (ranks, "model scenario load_mode gpu_count configuration best_output_tpm best_c confirmed_tpm same_c_output_delta_percent same_c_baseline_row protocol_id configuration_id"),
+        "leaderboard.csv": (ranks, "model scenario load_mode gpu_count configuration optimization_note best_output_tpm best_c confirmed_tpm same_c_output_delta_percent same_c_baseline_row protocol_id configuration_id"),
         "measurements.csv": (points, "row_id run_id point repeat attempt start_cst end_cst time_source model scenario concurrency configuration status validity sla_status rank_reason output_tpm"),
         "hardware.csv": (hardware, "row_id role device window metric samples mean p90 p99 max source_ref"),
         "specialists.csv": (specialists, "experiment_id family section time_cst time_source metric stat value source_ref"),
